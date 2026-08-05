@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "groq": {
+      "whitelist": [
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-120b",
+        "llama-3.1-8b-instant"
+      ]
+    },
+    "mistral": {
+      "whitelist": [
+        "devstral-latest",
+        "open-mistral-nemo",
+        "mistral-small-latest"
+      ]
+    }
+  }
+}

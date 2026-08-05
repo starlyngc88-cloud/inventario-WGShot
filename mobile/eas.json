@@ -12,13 +12,15 @@
     },
     "preview": {
       "distribution": "internal",
+      "environment": "preview",
       "android": {
         "buildType": "apk",
-        "gradleCommand": ":app:assembleDebug"
+        "gradleCommand": ":app:assembleRelease"
       },
       "channel": "preview"
     },
     "production": {
+      "environment": "production",
       "android": {
         "buildType": "app-bundle",
         "gradleCommand": ":app:assembleRelease"
