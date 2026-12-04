@@ -1,11 +1,58 @@
 # Base de datos - Supabase (PostgreSQL)
 
-Las tablas de datos tienen RLS habilitado con política `FOR ALL USING (public.is_member())`: **solo los miembros pueden leer y editar los mismos datos** (modelo compartido entre miembros). Un miembro es un administrador (`wilson.019@hotmail.com`, `starlyn.gonzalez@gmail.com`) o un usuario invitado con fila en `invited_users` con estado `pending`/`accepted`. Se conserva la columna `user_id` (con default `auth.uid()`) por compatibilidad, pero no aísla datos.
+Las tablas de datos tienen RLS habilitado con política `FOR ALL USING (company_id = public.current_company_id())`: **solo los miembros pueden leer y editar los mismos datos** (modelo compartido entre miembros). Un miembro es un administrador (`wilson.019@hotmail.com`, `starlyn.gonzalez@gmail.com`) o un usuario invitado con fila en `invited_users` con estado `pending`/`accepted`. Se conserva la columna `user_id` (con default `auth.uid()`) por compatibilidad, pero no aísla datos.
 
 Funciones de acceso (en `ai/sql-schema.sql`):
 
 - `public.is_admin()` — `security definer`. True si el JWT del request (`auth.jwt() ->> 'email'`) está en la lista de administradores. Debe coincidir con `mobile/lib/access.ts` (`ADMIN_EMAILS`).
 - `public.is_member()` — `security definer`. `is_admin() OR` existe fila en `invited_users` con el email del JWT y estado `pending`/`accepted`.
+
+## Modelo multiempresa (actual)
+
+Cada fila de datos pertenece a una empresa (`company_id`). El acceso se resuelve por empresa, no por usuario. Reglas:
+
+- **Root:** `starlyn.gonzalez@gmail.com` (platform admin). Ve y administra todas las empresas y puede cambiar la empresa activa (`user_settings.active_company_id`).
+- **Usuarios normales:** pertenecen a una sola empresa (`company_members`, unique `user_id`). No ven el selector de empresa ni datos de otras empresas.
+- **Empresa heredada:** `licores wgshot` con UUID fijo `00000000-0000-0000-0000-000000000001`; todo el backfill apunta ahí.
+
+### companies
+| Columna | Tipo | Notas |
+|---------|------|-------|
+| id | uuid PK | default gen_random_uuid() |
+| name | text | NOT NULL |
+| active | boolean | default true |
+| created_at | timestamptz | default now() |
+
+### company_members
+| Columna | Tipo | Notas |
+|---------|------|-------|
+| id | uuid PK | |
+| company_id | uuid FK companies | NOT NULL |
+| user_id | uuid FK auth.users | NOT NULL, UNIQUE (un usuario = una empresa) |
+| email | text | NOT NULL |
+| role | text | `owner` \| `admin` \| `member` |
+| status | text | `active` \| `suspended` |
+| created_at | timestamptz | default now() |
+
+### user_settings
+| Columna | Tipo | Notas |
+|---------|------|-------|
+| user_id | uuid PK FK auth.users | |
+| active_company_id | uuid FK companies | empresa activa del root |
+| created_at | timestamptz | |
+| updated_at | timestamptz | |
+
+### Funciones de acceso
+- `is_platform_admin()` — true si el email del JWT es el root.
+- `current_company_id()` — empresa activa: `user_settings.active_company_id` para el root; su membresía activa para usuarios normales.
+- `is_company_admin(company_id)` — root o miembro `owner`/`admin` activo de esa empresa.
+- `is_member()` — `current_company_id() is not null`.
+- `set_active_company(uuid)` — solo root; actualiza `user_settings`.
+- `bootstrap_session()` — devuelve empresa/rol al iniciar sesión y crea membresía desde `invited_users` si aplica.
+- `create_company(name)` — solo root; crea empresa + membresía owner.
+- `revoke_company_member(user_id)` — suspende membresía y rechaza invitación; no permite revocar al root.
+
+> Todas las tablas de datos (`categories`, `products`, `clients`, `stock_movements`, `loans`, `loan_payments`) tienen `company_id` y RLS por `company_id = current_company_id()`. Las FKs de producto/cliente/préstamo son compuestas `(id, company_id)` para impedir referencias cruzadas entre empresas.
 
 ## Tablas
 
@@ -44,7 +91,8 @@ Funciones de acceso (en `ai/sql-schema.sql`):
 | quantity | integer | NOT NULL. Positivo siempre, EXCEPTO `adjustment` que usa signo (ver reglas) |
 | unit_price | numeric | precio unitario en COP (costo en compras, venta en ventas) |
 | movement_date | date | NOT NULL default now() — fecha del negocio |
-| reference_id | uuid | opcional: agrupa una compra/venta de varios productos en una operación |
+| reference_id | uuid | opcional: agrupa una compra/venta de varios productos en una operación; en devoluciones enlaza la venta/compra original |
+| returned_quantity | integer | NOT NULL default 0. Acumulado devuelto de una venta; no puede superar `quantity` |
 | client_id | uuid FK → clients | nullable. Se asocia en ventas (`sale`) y devoluciones de venta (`return_sale`) |
 | notes | text | opcional |
 | user_id | uuid FK → auth.users | DEFAULT auth.uid() |
@@ -70,7 +118,9 @@ Funciones de acceso (en `ai/sql-schema.sql`):
 | interest_rate | numeric | default 0 — interés % del préstamo (0 = sin interés) |
 | status | text | NOT NULL default `active`: `active` \| `paid` |
 | loan_date | date | NOT NULL default now() — fecha del préstamo |
-| due_date | date | opcional — fecha de vencimiento |
+| due_date | date | opcional — fecha de la última cuota (se calcula desde `loan_date` + plan) |
+| payment_frequency | text | default `monthly`: `weekly` \| `biweekly` \| `monthly` — frecuencia de pago |
+| installment_count | integer | default 1, >= 1 — número de cuotas del plan |
 | notes | text | opcional |
 | user_id | uuid FK → auth.users | DEFAULT auth.uid() |
 | created_at | timestamptz | |
@@ -86,7 +136,9 @@ Funciones de acceso (en `ai/sql-schema.sql`):
 | user_id | uuid FK → auth.users | DEFAULT auth.uid() |
 | created_at | timestamptz | |
 
-> **Cálculo de saldo:** total a pagar = `amount × (1 + interest_rate/100)`. Saldo pendiente = total a pagar − SUM(loan_payments.amount). Cuando el saldo llega a 0 (o menos), el préstamo pasa automáticamente a `paid`.
+> **Cálculo de saldo:** `interest_rate` es la tasa por período de pago. Cada período el interés = capital pendiente × `interest_rate/100` (no capitaliza). Los abonos se aplican primero a interés pendiente y luego a capital. Saldo pendiente = capital pendiente + interés acumulado pendiente. Cuando ambos llegan a 0, el préstamo pasa automáticamente a `paid`. El capital original (`amount`) y los abonos guardados no se modifican; el desglose se calcula en la app desde `loan_date`, `payment_frequency`, `installment_count`, `amount`, `interest_rate` y `loan_payments`.
+
+> **Plan de pagos:** las fechas de cuota se calculan en la app desde `loan_date` sumando la `payment_frequency`. La cuota de capital es fija (`amount / installment_count`) y el interés de cada cuota se calcula sobre el capital pendiente. Pagar solo intereses no reduce el capital. `due_date` guarda la fecha de la última cuota. Estados: pagada, parcial (interés al día y capital pendiente), próxima, pendiente, vencida (interés pendiente con fecha pasada).
 
 ### invited_users (whitelist de acceso)
 | Columna | Tipo | Notas |
@@ -97,6 +149,8 @@ Funciones de acceso (en `ai/sql-schema.sql`):
 | token | text | token de invitación (generado en la Edge Function) |
 | invited_by | uuid FK → auth.users | nullable, quien invitó |
 | created_at | timestamptz | default now() |
+| company_id | uuid FK companies | empresa a la que se invita |
+| role | text | `owner` \| `admin` \| `member` |
 | accepted_at | timestamptz | nullable, cuándo aceptó |
 
 Políticas RLS de `invited_users`:

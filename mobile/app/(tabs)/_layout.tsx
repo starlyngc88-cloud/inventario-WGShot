@@ -1,18 +1,24 @@
-import { Redirect, Tabs, usePathname, useRouter } from 'expo-router';
-import { LayoutDashboard, MoreHorizontal, Package, Wallet, Wine } from 'lucide-react-native';
-import { Pressable, Text, View } from 'react-native';
+import { Redirect, Tabs } from 'expo-router';
+import { HandCoins, LayoutDashboard, MoreHorizontal, Package } from 'lucide-react-native';
+import { ActivityIndicator, View } from 'react-native';
 
 import { useAuth } from '@/lib/auth';
 
 export default function TabsLayout() {
-  const { session } = useAuth();
-  const pathname = usePathname();
+  const { session, company, mustChangePassword } = useAuth();
   if (!session) return <Redirect href="/(auth)/login" />;
-
-  const isProductoOpen = pathname === '/producto-form';
+  if (!company) {
+    return (
+      <View className="flex-1 bg-[#fafaf9] items-center justify-center">
+        <ActivityIndicator color="#d97706" />
+      </View>
+    );
+  }
+  if (mustChangePassword) return <Redirect href="/cambiar-password" />;
 
   return (
     <Tabs
+      key={company.company_id}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: '#d97706',
@@ -34,17 +40,10 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="nuevo"
+        name="prestamos"
         options={{
-          title: 'Producto',
-          tabBarButton: () => <NuevoTabButton focused={isProductoOpen} />,
-        }}
-      />
-      <Tabs.Screen
-        name="finanzas"
-        options={{
-          title: 'Finanzas',
-          tabBarIcon: ({ color, size }) => <Wallet size={size} color={color} />,
+          title: 'Préstamos',
+          tabBarIcon: ({ color, size }) => <HandCoins size={size} color={color} />,
         }}
       />
       <Tabs.Screen
@@ -55,27 +54,9 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen name="clientes" options={{ href: null }} />
-      <Tabs.Screen name="prestamos" options={{ href: null }} />
       <Tabs.Screen name="informes" options={{ href: null }} />
       <Tabs.Screen name="usuarios" options={{ href: null }} />
+      <Tabs.Screen name="empresas" options={{ href: null }} />
     </Tabs>
-  );
-}
-
-function NuevoTabButton({ focused }: { focused: boolean }) {
-  const router = useRouter();
-  return (
-    <Pressable
-      onPress={() => router.push('/producto-form')}
-      accessibilityRole="button"
-      accessibilityLabel="Nuevo producto"
-      className="flex-1 items-center justify-center">
-      <View className="w-11 h-11 rounded-full bg-transparent items-center justify-center">
-        <Wine size={22} color={focused ? '#d97706' : '#a8a29e'} />
-      </View>
-      <Text className={`text-[10px] mt-0.5 ${focused ? 'text-amber-600' : 'text-stone-400'}`}>
-        Producto
-      </Text>
-    </Pressable>
   );
 }

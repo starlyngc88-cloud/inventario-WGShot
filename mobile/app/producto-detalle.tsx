@@ -203,6 +203,7 @@ export default function ProductoDetalleScreen() {
                 unitPrice={mv.unit_price}
                 date={mv.movement_date}
                 clientName={mv.client?.name ?? null}
+                returnedQuantity={mv.returned_quantity}
               />
             ))
           )}

@@ -31,7 +31,8 @@ Todo cambio de stock pasa por `stock_movements` y actualiza `stock_qty` del prod
 | `return_purchase` | −qty | costo | Devolví 1 botella al proveedor |
 
 - `quantity` es positivo siempre **excepto** en `adjustment` (usa signo).
-- `reference_id`: agrupa los ítems de una misma compra o venta multi-producto en una sola operación (un ticket).
+- `reference_id`: agrupa los ítems de una misma compra o venta multi-producto en una sola operación (un ticket); en devoluciones enlaza el movimiento original.
+- Las devoluciones de venta se registran como `return_sale` con `reference_id` de la venta original. Pueden ser parciales o totales; `returned_quantity` acumula lo devuelto y no puede superar la cantidad vendida.
 - **No permitir** vender/retirar más stock del que hay (evitar stock negativo en ventas y return_purchase). Los ajustes sí pueden ser negativos.
 
 ## Ventas
@@ -56,12 +57,14 @@ Todo cambio de stock pasa por `stock_movements` y actualiza `stock_qty` del prod
 
 ## Préstamos
 
-- CRUD completo: cliente, monto (COP), interés % opcional, notas. Un préstamo siempre pertenece a un cliente.
-- **Total a pagar** = `amount × (1 + interest_rate/100)`. Interés 0 = se devuelve lo mismo.
-- **Abonos:** se registran pagos parciales por préstamo. **Saldo pendiente** = total a pagar − SUM(abonos).
-- Cuando el saldo llega a 0 (o menos), el préstamo pasa automáticamente a `paid`; se puede marcar/reabrir manualmente.
+- CRUD completo: cliente, monto (COP), interés % por período opcional, notas. Un préstamo siempre pertenece a un cliente.
+- **Interés:** `interest_rate` es la tasa por período de pago (mensual si la frecuencia es mensual). Cada período el interés = `capital pendiente × interest_rate/100`. No capitaliza: si no se paga, queda como interés pendiente y el siguiente período se calcula sobre el mismo capital.
+- **Capital:** el monto original no cambia. La cuota de capital es `amount / installment_count` (fija). Pagar solo intereses no reduce el capital.
+- **Abonos:** se aplican primero a interés pendiente y luego a capital. Si el abono supera interés + cuota de capital, el excedente reduce capital de inmediato. Cada abono muestra cuánto fue a interés, cuánto a capital y el capital restante. Si no hay interés vencido, un abono anterior al siguiente vencimiento se imputa al interés del período corriente (p. ej. pagos de fin de mes), evitando que pagar solo interés reduzca capital.
+- **Saldo pendiente** = capital pendiente + interés acumulado pendiente. El préstamo pasa a `paid` cuando ambos llegan a 0; se puede marcar/reabrir manualmente.
+- **Plan de pagos:** frecuencia (`weekly`, `biweekly`, `monthly`) + número de cuotas. Las fechas se calculan desde `loan_date`; cada cuota muestra el interés del período + la cuota de capital. Estados: pagada, parcial (interés al día y capital pendiente), próxima, pendiente, vencida (interés pendiente con fecha pasada).
 - Al eliminar un préstamo se eliminan sus abonos (on delete cascade). Un cliente con préstamos no se puede eliminar (on delete restrict) hasta resolver sus préstamos.
-- KPIs: prestado (monto activo), por cobrar (saldo pendiente activo), recuperado (total abonado histórico).
+- KPIs: prestado (capital original activo), por cobrar (capital + interés pendiente activo), recuperado (total abonado histórico).
 
 ## Finanzas
 
@@ -70,6 +73,8 @@ Todo cambio de stock pasa por `stock_movements` y actualiza `stock_qty` del prod
 - **Ganancia:** ventas − costo de mercancía vendida.
 - **Margen %:** `ganancia / ventas × 100`.
 - **Valor del inventario:** `SUM(stock_qty × cost_price)` de productos activos.
+- **Valor del inventario (público):** `SUM(stock_qty × sale_price)` de productos activos.
+- **Ganancia potencial del stock:** `valor público − valor compra`. Si falta costo o precio de venta se valoran en `0` y se reporta.
 - **Inversión en compras del período:** `SUM(quantity × unit_price)` de movimientos `purchase`.
 - Todo en COP. Formato `es-CO`.
 

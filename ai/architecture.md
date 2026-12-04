@@ -41,6 +41,7 @@
     │   ├── producto-detalle.tsx  # Detalle de un licor
     │   ├── producto-form.tsx     # Modal crear/editar producto
     │   ├── movimiento-form.tsx   # Modal entrada/salida/ajuste/devolución
+    │   ├── conteo.tsx            # Conteo físico + valoración + ajustes
     │   └── categorias.tsx        # Modal CRUD categorías
     ├── components/
     │   ├── StockBadge.tsx        # Estado de stock (ok/bajo/crítico)
@@ -74,7 +75,9 @@ AuthProvider > Stack (auth)/(tabs)
 
 ## Estado global
 
-- **AuthProvider:** user/session, signIn, signUp, signOut, resetPassword, refresh (sesión Supabase en expo-secure-store vía `lib/supabase.ts`).
+- **AuthProvider:** user/session, company (`CompanySession`), companyId, role, isPlatformAdmin, refreshCompany, switchCompany, signIn, signOut, resetPassword, updatePassword (sesión Supabase en expo-secure-store vía `lib/supabase.ts`). Al iniciar sesión llama a `bootstrap_session()` y guarda la empresa activa en `lib/active-company.ts`.
+- **Multiempresa:** cada consulta de datos filtra por `company_id` de la empresa activa. `services/api.ts` expone `getCompanies`, `createCompany`, `getCompanyMembers`, `revokeCompanyMember`, `bootstrapSession`, `setActiveCompany`.
+- **Root** (`starlyn.gonzalez@gmail.com`) puede cambiar de empresa desde `(tabs)/empresas.tsx`; los usuarios normales quedan fijos a su empresa.
 - Sin SettingsProvider: moneda fija COP e idioma español son constantes.
 
 ## Reglas de stock (resumen)

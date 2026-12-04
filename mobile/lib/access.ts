@@ -1,5 +1,9 @@
-export const ADMIN_EMAILS = ['wilson.019@hotmail.com', 'starlyn.gonzalez@gmail.com'];
+export const PLATFORM_ADMIN_EMAILS = ['starlyn.gonzalez@gmail.com'];
+
+export function isPlatformAdminEmail(email: string | null | undefined): boolean {
+  return !!email && PLATFORM_ADMIN_EMAILS.includes(email.toLowerCase());
+}
 
 export function isAdminEmail(email: string | null | undefined): boolean {
-  return !!email && ADMIN_EMAILS.includes(email.toLowerCase());
+  return isPlatformAdminEmail(email);
 }

@@ -20,6 +20,7 @@ interface MovementItemProps {
   unitPrice: number;
   date: string;
   clientName?: string | null;
+  returnedQuantity?: number | null;
 }
 
 const iconColors = {
@@ -38,12 +39,21 @@ const iconBg = {
   blue: 'bg-sky-50',
 };
 
-export function MovementItem({ productName, type, quantity, unitPrice, date, clientName }: MovementItemProps) {
+export function MovementItem({
+  productName,
+  type,
+  quantity,
+  unitPrice,
+  date,
+  clientName,
+  returnedQuantity,
+}: MovementItemProps) {
   const meta = TYPE_META[type];
   const Icon = meta.icon;
   const signed = type === 'adjustment' ? quantity : type === 'purchase' || type === 'return_sale' ? quantity : -quantity;
   const positive = signed > 0;
   const total = unitPrice > 0 ? quantity * unitPrice : null;
+  const returned = returnedQuantity ?? 0;
 
   return (
     <View className="flex-row items-center gap-3 py-2.5">
@@ -73,6 +83,11 @@ export function MovementItem({ productName, type, quantity, unitPrice, date, cli
           {fmtQty(signed)}
         </Text>
         {total !== null && total > 0 ? <Text className="text-xs text-stone-500">{fmtCOP(total)}</Text> : null}
+        {type === 'sale' && returned > 0 ? (
+          <Text className="text-[10px] font-semibold text-amber-700">
+            Devuelto {fmtQty(returned)}/{fmtQty(quantity)}
+          </Text>
+        ) : null}
       </View>
     </View>
   );

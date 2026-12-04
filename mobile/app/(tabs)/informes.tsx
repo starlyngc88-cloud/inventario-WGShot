@@ -8,7 +8,7 @@ import { Badge, Card, EmptyState, MonthNavigator, ScreenHeader, SegmentedControl
 import { friendlyError } from '@/lib/errors';
 import { fmtCOP, fmtDate, fmtQty, monthKey, monthLabel, parseDateString } from '@/lib/format';
 import { groupProductsByCategory } from '@/lib/groups';
-import { loanOutstanding, loanPaid } from '@/lib/loans';
+import { buildLoanLedger, loanPaid } from '@/lib/loans';
 import { getInventoryReport, getLoans } from '@/services/api';
 import type { LoanWithClient, ProductWithMonthMovement } from '@/types';
 
@@ -91,7 +91,7 @@ export default function InformesScreen() {
       recuperado += loanPaid(l.payments);
       if (l.status === 'active') {
         prestado += l.amount;
-        porCobrar += loanOutstanding(l.amount, l.interest_rate, l.payments);
+        porCobrar += buildLoanLedger(l, l.payments).totalOutstanding;
       }
     }
     return { prestado, porCobrar, recuperado };
@@ -109,7 +109,7 @@ export default function InformesScreen() {
       entry.loans += 1;
       if (l.status === 'active') {
         entry.prestado += l.amount;
-        entry.porCobrar += loanOutstanding(l.amount, l.interest_rate, l.payments);
+        entry.porCobrar += buildLoanLedger(l, l.payments).totalOutstanding;
       }
       map.set(l.client_id, entry);
     }
@@ -302,8 +302,8 @@ function ReportRow({ product }: { product: ProductWithMonthMovement }) {
 }
 
 function LoanReportRow({ loan }: { loan: LoanWithClient }) {
-  const paid = loan.status === 'active';
-  const outstanding = loanOutstanding(loan.amount, loan.interest_rate, loan.payments);
+  const ledger = buildLoanLedger(loan, loan.payments);
+  const isActive = loan.status === 'active';
   return (
     <View className="flex-row items-center gap-3 border-b border-slate-50 pb-2 last:border-b-0 last:pb-0">
       <View className="flex-1 gap-0.5">
@@ -315,15 +315,23 @@ function LoanReportRow({ loan }: { loan: LoanWithClient }) {
           {loan.interest_rate > 0 ? (
             <Text className="text-xs font-semibold text-amber-700">{loan.interest_rate}%</Text>
           ) : null}
-          <Badge label={paid ? 'Activo' : 'Pagado'} tone={paid ? 'amber' : 'green'} />
+          <Badge label={isActive ? 'Activo' : 'Pagado'} tone={isActive ? 'amber' : 'green'} />
         </View>
       </View>
       <View className="items-end gap-0.5 shrink-0">
         <Text className="text-sm font-bold text-stone-800" adjustsFontSizeToFit>
           {fmtCOP(loan.amount)}
         </Text>
-        {paid ? (
-          <Text className="text-xs font-semibold text-rose-600">Debe {fmtCOP(outstanding)}</Text>
+        {isActive ? (
+          <>
+            <Text className="text-xs font-semibold text-rose-600">
+              Debe {fmtCOP(ledger.totalOutstanding)}
+            </Text>
+            <Text className="text-[11px] text-stone-400">
+              Capital {fmtCOP(ledger.outstandingCapital)} · Interés{' '}
+              {fmtCOP(ledger.outstandingInterest)}
+            </Text>
+          </>
         ) : null}
       </View>
     </View>

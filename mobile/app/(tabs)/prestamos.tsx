@@ -4,25 +4,28 @@ import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
 
 import { Badge } from '@/components/ui/Badge';
-import { Button, EmptyState, ScreenHeader, SegmentedControl } from '@/components/ui';
+import { Button, EmptyState, MonthNavigator, ScreenHeader, SegmentedControl } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtDate } from '@/lib/format';
-import { loanOutstanding, loanPaid } from '@/lib/loans';
+import { fmtCOP, fmtDate, monthKey, parseDateString } from '@/lib/format';
+import { buildLoanLedger, loanPaid } from '@/lib/loans';
 import { getLoans } from '@/services/api';
 import type { LoanWithClient } from '@/types';
 
 const FILTERS = [
-  { value: 'all' as const, label: 'Todos' },
   { value: 'active' as const, label: 'Activos' },
   { value: 'paid' as const, label: 'Pagados' },
+  { value: 'all' as const, label: 'Todos' },
 ];
 
 type FilterValue = 'all' | 'active' | 'paid';
 
 export default function PrestamosScreen() {
   const router = useRouter();
+  const now = new Date();
+  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
+  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
   const [loans, setLoans] = useState<LoanWithClient[]>([]);
-  const [filter, setFilter] = useState<FilterValue>('all');
+  const [filter, setFilter] = useState<FilterValue>('active');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -52,17 +55,21 @@ export default function PrestamosScreen() {
       recuperado += loanPaid(loan.payments);
       if (loan.status === 'active') {
         prestado += loan.amount;
-        porCobrar += loanOutstanding(loan.amount, loan.interest_rate, loan.payments);
+        porCobrar += buildLoanLedger(loan, loan.payments).totalOutstanding;
       }
     }
     return { prestado, porCobrar, recuperado };
   }, [loans]);
 
-  const filtered = useMemo(
-    () =>
-      loans.filter((l) => (filter === 'all' ? true : l.status === filter)),
-    [loans, filter],
-  );
+  const filtered = useMemo(() => {
+    if (filter === 'all') return loans;
+    if (filter === 'active') return loans.filter((loan) => loan.status === 'active');
+    return loans.filter(
+      (loan) =>
+        loan.status === 'paid' &&
+        monthKey(parseDateString(loan.loan_date)) === yearMonth,
+    );
+  }, [loans, filter, yearMonth]);
 
   const activeCount = useMemo(() => loans.filter((l) => l.status === 'active').length, [loans]);
 
@@ -75,15 +82,17 @@ export default function PrestamosScreen() {
             ? 'Cargando...'
             : `${activeCount} ${activeCount === 1 ? 'activo' : 'activos'} · ${fmtCOP(totals.porCobrar)} por cobrar`
         }
-        right={
-          <Pressable
-            onPress={() => router.push('/prestamo-form')}
-            accessibilityRole="button"
-            className="w-11 h-11 items-center justify-center rounded-xl bg-amber-600">
-            <Plus size={22} color="#fff" />
-          </Pressable>
-        }
       />
+
+      {filter === 'paid' ? (
+        <View className="pb-3">
+          <MonthNavigator
+            year={cursor.year}
+            month={cursor.month}
+            onChange={(y, m) => setCursor({ year: y, month: m })}
+          />
+        </View>
+      ) : null}
 
       <View className="flex-row gap-3 px-5 pb-3">
         <KpiCard label="Prestado" value={fmtCOP(totals.prestado)} tone="slate" icon={<Coins size={16} color="#57534e" />} />
@@ -105,16 +114,19 @@ export default function PrestamosScreen() {
         ListEmptyComponent={
           <EmptyState
             icon={<HandCoins size={28} color="#a8a29e" />}
-            title={loading ? 'Cargando...' : filter === 'all' ? 'Sin préstamos' : 'Sin resultados'}
+            title={
+              loading
+                ? 'Cargando...'
+                : filter === 'all'
+                  ? 'Sin préstamos'
+                  : filter === 'active'
+                    ? 'Sin préstamos activos'
+                    : 'Sin resultados'
+            }
             subtitle={
-              filter === 'all'
+              filter === 'all' || filter === 'active'
                 ? 'Presta dinero a tus clientes y lleva el control de abonos aquí'
                 : 'No hay préstamos en este estado'
-            }
-            action={
-              filter === 'all' && !loading
-                ? { label: 'Crear préstamo', onPress: () => router.push('/prestamo-form') }
-                : undefined
             }
           />
         }
@@ -157,32 +169,59 @@ function KpiCard({
 }
 
 function LoanRow({ loan, onPress }: { loan: LoanWithClient; onPress: () => void }) {
-  const outstanding = loanOutstanding(loan.amount, loan.interest_rate, loan.payments);
-  const paid = loan.status === 'active';
+  const ledger = buildLoanLedger(loan, loan.payments);
+  const outstanding = ledger.totalOutstanding;
+  const isActive = loan.status === 'active';
+  const nextPayment = isActive ? ledger.nextPayment : null;
+  const overdue = nextPayment?.status === 'overdue';
+  const partial = nextPayment?.status === 'partial';
   return (
     <Pressable
       onPress={onPress}
       className="flex-row items-center gap-3 py-3 border-b border-slate-100">
-      <View className={`w-10 h-10 rounded-full items-center justify-center ${paid ? 'bg-amber-50' : 'bg-emerald-50'}`}>
-        <HandCoins size={18} color={paid ? '#b45309' : '#047857'} />
+      <View className={`w-10 h-10 rounded-full items-center justify-center ${isActive ? 'bg-amber-50' : 'bg-emerald-50'}`}>
+        <HandCoins size={18} color={isActive ? '#b45309' : '#047857'} />
       </View>
       <View className="flex-1 gap-0.5">
         <Text className="text-sm font-semibold text-stone-800" numberOfLines={1}>
           {loan.client?.name ?? 'Cliente eliminado'}
         </Text>
+        {loan.notes ? (
+          <Text className="text-xs text-stone-400" numberOfLines={1}>
+            {loan.notes}
+          </Text>
+        ) : null}
         <View className="flex-row items-center gap-2">
           <Text className="text-xs text-stone-400">{fmtDate(loan.loan_date)}</Text>
           {loan.interest_rate > 0 ? (
             <Text className="text-xs font-semibold text-amber-700">{loan.interest_rate}% interés</Text>
           ) : null}
-          <Badge label={paid ? 'Activo' : 'Pagado'} tone={paid ? 'amber' : 'green'} />
+          <Badge label={isActive ? 'Activo' : 'Pagado'} tone={isActive ? 'amber' : 'green'} />
         </View>
+        {nextPayment ? (
+          <Text
+            className={`text-xs font-semibold ${
+              overdue ? 'text-rose-600' : partial ? 'text-amber-600' : 'text-sky-700'
+            }`}
+          >
+            {overdue ? 'Vencida' : partial ? 'Capital pendiente' : 'Próx. pago'}: {fmtDate(nextPayment.due_date)}
+          </Text>
+        ) : null}
+        {isActive ? (
+          <Text className="text-[11px] text-stone-400">
+            Capital {fmtCOP(ledger.outstandingCapital)} · Interés {fmtCOP(ledger.outstandingInterest)}
+          </Text>
+        ) : null}
       </View>
       <View className="items-end gap-0.5">
-        <Text className="text-sm font-bold text-stone-800">{fmtCOP(loan.amount)}</Text>
-        {paid ? (
-          <Text className="text-xs font-semibold text-rose-600">Debe {fmtCOP(outstanding)}</Text>
-        ) : null}
+        {isActive ? (
+          <>
+            <Text className="text-sm font-bold text-stone-800">{fmtCOP(outstanding)}</Text>
+            <Text className="text-xs font-semibold text-rose-600">Saldo pendiente</Text>
+          </>
+        ) : (
+          <Text className="text-sm font-bold text-emerald-700">Pagado</Text>
+        )}
       </View>
       <ChevronRight size={16} color="#d6d3d1" />
     </Pressable>

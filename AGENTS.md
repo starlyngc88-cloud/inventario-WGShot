@@ -43,7 +43,7 @@ Instrucciones maestras para agentes de IA trabajando en este proyecto. Léelo co
 └── mobile/              # App Expo SDK 54
     ├── app/             # expo-router: (auth)/, (tabs)/
     ├── components/ui/   # Button, Card, Input, Badge, EmptyState...
-    ├── lib/             # supabase.ts, validation.ts, sanitize.ts, errors.ts
+    ├── lib/             # supabase.ts, validation.ts, sanitize.ts, errors.ts, auth.tsx, access.ts, active-company.ts
     ├── services/api.ts  # Funciones de base de datos
     └── app.json, eas.json
 ```
@@ -62,6 +62,7 @@ Instrucciones maestras para agentes de IA trabajando en este proyecto. Léelo co
 10. **login Android:** `KeyboardAvoidingView behavior="height"`; mantener `softwareKeyboardLayoutMode: "resize"` en app.json.
 11. **Moneda:** formatear con `es-CO`, símbolo `$`. Precios en COP.
 12. **Stock en botellas:** la presentación (ml) es solo informativa del producto.
+13. **Multiempresa:** toda consulta/inserción en tablas de datos debe filtrar por `company_id` de la empresa activa (`currentCompanyId()` en `services/api.ts`). Un usuario normal pertenece a una sola empresa; el root (`starlyn.gonzalez@gmail.com`) es platform admin y puede cambiar de empresa.
 
 ## Conceptos de negocio (resumen)
 

@@ -1,14 +1,52 @@
+export type CompanyRole = 'owner' | 'admin' | 'member';
+export type CompanyMemberStatus = 'active' | 'suspended';
+
+export interface Company {
+  id: string;
+  name: string;
+  active: boolean;
+  created_at: string;
+}
+
+export interface CompanyMember {
+  id: string;
+  company_id: string;
+  user_id: string;
+  email: string;
+  role: CompanyRole;
+  status: CompanyMemberStatus;
+  temp_password: string | null;
+  created_at: string;
+}
+
+export interface CompanySession {
+  company_id: string;
+  company_name: string;
+  role: CompanyRole;
+  is_platform_admin: boolean;
+}
+
+export interface UserSettings {
+  user_id: string;
+  active_company_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Client {
   id: string;
   name: string;
   phone: string | null;
   email: string | null;
   notes: string | null;
+  company_id: string;
   user_id: string;
   created_at: string;
 }
 
 export type LoanStatus = 'active' | 'paid';
+export type PaymentFrequency = 'weekly' | 'biweekly' | 'monthly';
+export type InstallmentStatus = 'paid' | 'partial' | 'pending' | 'next' | 'overdue';
 
 export interface Loan {
   id: string;
@@ -18,9 +56,27 @@ export interface Loan {
   status: LoanStatus;
   loan_date: string;
   due_date: string | null;
+  payment_frequency: PaymentFrequency;
+  installment_count: number;
   notes: string | null;
+  company_id: string;
   user_id: string;
   created_at: string;
+}
+
+export interface LoanInstallment {
+  index: number;
+  due_date: string;
+  amount: number;
+  applied: number;
+  status: InstallmentStatus;
+}
+
+export interface LoanSchedule {
+  installments: LoanInstallment[];
+  totalPayable: number;
+  totalPaid: number;
+  nextPayment: LoanInstallment | null;
 }
 
 export interface LoanPayment {
@@ -29,6 +85,7 @@ export interface LoanPayment {
   amount: number;
   payment_date: string;
   notes: string | null;
+  company_id: string;
   user_id: string;
   created_at: string;
 }
@@ -42,6 +99,7 @@ export interface Category {
   id: string;
   name: string;
   emoji: string | null;
+  company_id: string;
   user_id: string;
   created_at: string;
 }
@@ -58,6 +116,7 @@ export interface Product {
   reorder_point: number;
   reorder_qty: number;
   active: boolean;
+  company_id: string;
   user_id: string;
   created_at: string;
 }
@@ -77,8 +136,10 @@ export interface StockMovement {
   unit_price: number;
   movement_date: string;
   reference_id: string | null;
+  returned_quantity: number | null;
   client_id: string | null;
   notes: string | null;
+  company_id: string;
   user_id: string;
   created_at: string;
 }
@@ -133,6 +194,21 @@ export interface MonthlySale {
   good: boolean;
 }
 
+export interface LoanPreview {
+  id: string;
+  clientName: string;
+  dueDate: string | null;
+  balance: number;
+}
+
+export interface DashboardLoans {
+  activeCount: number;
+  outstanding: number;
+  dueSoon: number;
+  nextDueDate: string | null;
+  preview: LoanPreview[];
+}
+
 export interface DashboardData {
   kpis: Kpis;
   lowStock: ProductWithCategory[];
@@ -142,6 +218,7 @@ export interface DashboardData {
   suggestions: PurchaseSuggestion[];
   monthly: MonthlySale[];
   productCount: number;
+  loans: DashboardLoans;
 }
 
 export interface FinanceData {
@@ -162,6 +239,24 @@ export interface InvitedUser {
   status: InviteStatus;
   token: string | null;
   invited_by: string | null;
+  company_id: string;
+  role: CompanyRole;
+  temp_password: string | null;
   created_at: string;
   accepted_at: string | null;
+}
+
+export interface InventoryValuation {
+  productCount: number;
+  totalUnits: number;
+  costValue: number;
+  saleValue: number;
+  marginValue: number;
+  missingCost: number;
+  missingSale: number;
+}
+
+export interface InventoryCountLine {
+  product_id: string;
+  counted_qty: number;
 }

@@ -18,7 +18,10 @@ export default function RootLayout() {
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="auth-confirm" />
+          <Stack.Screen name="cambiar-password" />
           <Stack.Screen name="producto-detalle" />
+          <Stack.Screen name="conteo" />
+          <Stack.Screen name="movimientos" />
           <Stack.Screen name="movimiento-form" options={{ presentation: 'modal' }} />
           <Stack.Screen name="categorias" options={{ presentation: 'modal' }} />
           <Stack.Screen name="prestamo-detalle" />

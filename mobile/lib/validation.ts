@@ -53,18 +53,34 @@ export const productSchema = z.object({
 });
 
 export const movementSchema = z.object({
-  product_id: z.uuid({ error: 'Producto inválido' }),
+  product_id: z.uuid({ error: 'Producto invǭlido' }),
   type: z.enum(['purchase', 'sale', 'adjustment', 'return_sale', 'return_purchase']),
   quantity: z.coerce
-    .number({ error: 'La cantidad debe ser un número' })
-    .int('La cantidad debe ser un número entero'),
+    .number({ error: 'La cantidad debe ser un nǧmero' })
+    .int('La cantidad debe ser un nǧmero entero'),
   unit_price: z.coerce
-    .number({ error: 'El valor debe ser un número' })
+    .number({ error: 'El valor debe ser un nǧmero' })
     .min(0, 'El valor no puede ser negativo')
     .default(0),
-  movement_date: z.string().min(1, 'Fecha inválida'),
+  movement_date: z.string().min(1, 'Fecha invǭlida'),
+  reference_id: z.uuid().nullable().optional(),
+  returned_quantity: z.coerce
+    .number({ error: 'La cantidad debe ser un nǧmero' })
+    .int('La cantidad debe ser un nǧmero entero')
+    .min(0, 'La cantidad devuelta no puede ser negativa')
+    .optional(),
   client_id: z.uuid().nullable().optional(),
-  notes: z.string().trim().max(200, 'Máximo 200 caracteres').optional(),
+  notes: z.string().trim().max(200, 'Mǭximo 200 caracteres').optional(),
+});
+
+export const companySchema = z.object({
+  name: z.string().trim().min(1, 'El nombre es obligatorio').max(80, 'Máximo 80 caracteres'),
+});
+
+export const inviteUserSchema = z.object({
+  email: z.email({ error: 'Correo inválido' }),
+  company_id: z.uuid({ error: 'Empresa inválida' }),
+  role: z.enum(['owner', 'admin', 'member']).default('member'),
 });
 
 export const loanSchema = z.object({
@@ -77,6 +93,13 @@ export const loanSchema = z.object({
     .min(0, 'El interés no puede ser negativo')
     .default(0),
   loan_date: z.string().min(1, 'Fecha inválida'),
+  payment_frequency: z.enum(['weekly', 'biweekly', 'monthly']).default('monthly'),
+  installment_count: z.coerce
+    .number({ error: 'El número de cuotas debe ser un número' })
+    .int('El número de cuotas debe ser un entero')
+    .min(1, 'Debe haber al menos 1 cuota')
+    .max(120, 'Máximo 120 cuotas')
+    .default(1),
   notes: z.string().trim().max(300, 'Máximo 300 caracteres').optional(),
 });
 
@@ -90,6 +113,8 @@ export const loanPaymentSchema = z.object({
 });
 
 export type LoginInput = z.infer<typeof loginSchema>;
+export type CompanyInput = z.infer<typeof companySchema>;
+export type InviteUserInput = z.infer<typeof inviteUserSchema>;
 export type ProductInput = z.infer<typeof productSchema>;
 export type CategoryInput = z.infer<typeof categorySchema>;
 export type ClientInput = z.infer<typeof clientSchema>;

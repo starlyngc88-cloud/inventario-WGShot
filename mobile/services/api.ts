@@ -1,15 +1,26 @@
+import { requireActiveCompanyId, setActiveCompanyId } from '@/lib/active-company';
 import { supabase } from '@/lib/supabase';
 import { sanitizeText } from '@/lib/sanitize';
 import { toDateString, parseDateString, monthKey, monthLabel } from '@/lib/format';
 import {
+  buildLoanLedger,
+  loanFinalDueDate,
+  type LoanPaymentLike,
+  type LoanScheduleSource,
+} from '@/lib/loans';
+import {
   categorySchema,
   clientSchema,
+  companySchema,
+  inviteUserSchema,
   loanPaymentSchema,
   loanSchema,
   movementSchema,
   productSchema,
   type CategoryInput,
   type ClientInput,
+  type CompanyInput,
+  type InviteUserInput,
   type LoanInput,
   type LoanPaymentInput,
   type MovementInput,
@@ -18,11 +29,17 @@ import {
 import type {
   Category,
   Client,
+  Company,
+  CompanyMember,
+  CompanyRole,
+  CompanySession,
   DashboardData,
   FinanceData,
+  InventoryCountLine,
   InvitedUser,
   Kpis,
   Loan,
+  LoanPreview,
   LoanStatus,
   LoanWithClient,
   MonthlySale,
@@ -42,12 +59,18 @@ const MOVEMENT_SIGN: Record<Exclude<MovementType, 'adjustment'>, 1 | -1> = {
   return_purchase: -1,
 };
 
+function currentCompanyId(): string {
+  return requireActiveCompanyId();
+}
+
 async function applyStockDelta(productId: string, delta: number, currentStock: number): Promise<number> {
+  const companyId = currentCompanyId();
   const newStock = currentStock + delta;
   const { data, error } = await supabase
     .from('products')
     .update({ stock_qty: newStock })
     .eq('id', productId)
+    .eq('company_id', companyId)
     .eq('stock_qty', currentStock)
     .select('id')
     .maybeSingle();
@@ -60,6 +83,7 @@ export async function registerMovement(input: MovementInput): Promise<void> {
   const parsed = movementSchema.safeParse(input);
   if (!parsed.success) throw parsed.error;
   const m = parsed.data;
+  const companyId = currentCompanyId();
 
   if (m.quantity === 0) throw new Error('La cantidad no puede ser 0');
   if (m.type !== 'adjustment' && m.quantity < 0) throw new Error('La cantidad debe ser mayor a 0');
@@ -70,6 +94,7 @@ export async function registerMovement(input: MovementInput): Promise<void> {
     .from('products')
     .select('id, name, stock_qty, cost_price, active')
     .eq('id', m.product_id)
+    .eq('company_id', companyId)
     .maybeSingle();
   if (productError) throw productError;
   if (!product) throw new Error('Producto no encontrado');
@@ -85,7 +110,8 @@ export async function registerMovement(input: MovementInput): Promise<void> {
     const { error: costError } = await supabase
       .from('products')
       .update({ cost_price: m.unit_price })
-      .eq('id', m.product_id);
+      .eq('id', m.product_id)
+      .eq('company_id', companyId);
     if (costError) throw costError;
   }
 
@@ -95,8 +121,11 @@ export async function registerMovement(input: MovementInput): Promise<void> {
     quantity: m.quantity,
     unit_price: m.unit_price,
     movement_date: m.movement_date,
+    reference_id: m.reference_id ?? null,
+    returned_quantity: m.returned_quantity ?? 0,
     client_id: m.client_id ?? null,
     notes: m.notes?.trim() || null,
+    company_id: companyId,
   });
   if (insertError) {
     await applyStockDelta(m.product_id, -delta, newStock);
@@ -104,10 +133,80 @@ export async function registerMovement(input: MovementInput): Promise<void> {
   }
 }
 
+export async function reverseSaleMovement(input: {
+  saleMovementId: string;
+  returnedQuantity: number;
+  movementDate?: string;
+  clientId?: string | null;
+  notes?: string;
+}): Promise<void> {
+  const returnedQty = Math.floor(input.returnedQuantity);
+  if (!Number.isInteger(returnedQty) || returnedQty <= 0) {
+    throw new Error('La cantidad devuelta debe ser un entero mayor a 0');
+  }
+  const companyId = currentCompanyId();
+  const { data: sale, error: saleError } = await supabase
+    .from('stock_movements')
+    .select('*')
+    .eq('id', input.saleMovementId)
+    .eq('company_id', companyId)
+    .eq('type', 'sale')
+    .maybeSingle();
+  if (saleError) throw saleError;
+  if (!sale) throw new Error('Salida no encontrada');
+  const originalQty = sale.quantity ?? 0;
+  const alreadyReturned = sale.returned_quantity ?? 0;
+  if (alreadyReturned + returnedQty > originalQty) {
+    throw new Error('La devoluci\u00f3n excede la cantidad vendida');
+  }
+  const productId = sale.product_id;
+  const productRes = await supabase
+    .from('products')
+    .select('stock_qty')
+    .eq('id', productId)
+    .eq('company_id', companyId)
+    .maybeSingle();
+  if (productRes.error) throw productRes.error;
+  const currentStock = productRes.data?.stock_qty ?? 0;
+  const newStock = await applyStockDelta(productId, returnedQty, currentStock);
+  const { data: inserted, error: insertError } = await supabase
+    .from('stock_movements')
+    .insert({
+      product_id: productId,
+      type: 'return_sale',
+      quantity: returnedQty,
+      unit_price: sale.unit_price ?? 0,
+      movement_date: input.movementDate ?? toDateString(new Date()),
+      reference_id: sale.id,
+      returned_quantity: 0,
+      client_id: input.clientId ?? sale.client_id ?? null,
+      notes: input.notes?.trim() || 'Devoluci\u00f3n de venta',
+      company_id: companyId,
+    })
+    .select('id')
+    .single();
+  if (insertError || !inserted) {
+    await applyStockDelta(productId, -returnedQty, newStock);
+    throw insertError ?? new Error('No se pudo registrar la devoluci\u00f3n');
+  }
+  const { error: updateError } = await supabase
+    .from('stock_movements')
+    .update({ returned_quantity: alreadyReturned + returnedQty })
+    .eq('id', sale.id)
+    .eq('company_id', companyId);
+  if (updateError) {
+    await supabase.from('stock_movements').delete().eq('id', inserted.id).eq('company_id', companyId);
+    await applyStockDelta(productId, -returnedQty, newStock);
+    throw updateError;
+  }
+}
+
 export async function getCategories(): Promise<Category[]> {
+  const companyId = currentCompanyId();
   const { data, error } = await supabase
     .from('categories')
     .select('*')
+    .eq('company_id', companyId)
     .order('name');
   if (error) throw error;
   return data ?? [];
@@ -119,7 +218,11 @@ export async function createCategory(input: CategoryInput): Promise<Category> {
   const d = parsed.data;
   const { data, error } = await supabase
     .from('categories')
-    .insert({ name: sanitizeText(d.name), emoji: d.emoji ? sanitizeText(d.emoji) : null })
+    .insert({
+      name: sanitizeText(d.name),
+      emoji: d.emoji ? sanitizeText(d.emoji) : null,
+      company_id: currentCompanyId(),
+    })
     .select()
     .single();
   if (error) throw error;
@@ -133,12 +236,17 @@ export async function updateCategory(id: string, input: CategoryInput): Promise<
   const { error } = await supabase
     .from('categories')
     .update({ name: sanitizeText(d.name), emoji: d.emoji ? sanitizeText(d.emoji) : null })
-    .eq('id', id);
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
 export async function deleteCategory(id: string): Promise<void> {
-  const { error } = await supabase.from('categories').delete().eq('id', id);
+  const { error } = await supabase
+    .from('categories')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
@@ -146,6 +254,7 @@ export async function getClients(): Promise<Client[]> {
   const { data, error } = await supabase
     .from('clients')
     .select('*')
+    .eq('company_id', currentCompanyId())
     .order('name');
   if (error) throw error;
   return data ?? [];
@@ -162,6 +271,7 @@ export async function createClient(input: ClientInput): Promise<Client> {
       phone: d.phone?.trim() ? sanitizeText(d.phone) : null,
       email: d.email?.trim() ? sanitizeText(d.email) : null,
       notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
+      company_id: currentCompanyId(),
     })
     .select()
     .single();
@@ -181,27 +291,35 @@ export async function updateClient(id: string, input: ClientInput): Promise<void
       email: d.email?.trim() ? sanitizeText(d.email) : null,
       notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
     })
-    .eq('id', id);
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
 export async function deleteClient(id: string): Promise<void> {
+  const companyId = currentCompanyId();
   const { count, error } = await supabase
     .from('loans')
     .select('id', { count: 'exact', head: true })
-    .eq('client_id', id);
+    .eq('client_id', id)
+    .eq('company_id', companyId);
   if (error) throw error;
   if (count && count > 0) {
     throw new Error('Este cliente tiene préstamos. Resuelve o elimina sus préstamos primero.');
   }
-  const { error: delError } = await supabase.from('clients').delete().eq('id', id);
+  const { error: delError } = await supabase
+    .from('clients')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', companyId);
   if (delError) throw delError;
 }
 
 export async function getLoans(): Promise<LoanWithClient[]> {
   const { data, error } = await supabase
     .from('loans')
-    .select('*, clients(id, name), loan_payments(*)')
+    .select('*, clients!loans_client_company_fkey(id, name), loan_payments!loan_payments_loan_company_fkey(*)')
+    .eq('company_id', currentCompanyId())
     .order('loan_date', { ascending: false })
     .order('created_at', { ascending: false });
   if (error) throw error;
@@ -211,8 +329,9 @@ export async function getLoans(): Promise<LoanWithClient[]> {
 export async function getLoan(id: string): Promise<LoanWithClient> {
   const { data, error } = await supabase
     .from('loans')
-    .select('*, clients(id, name), loan_payments(*)')
+    .select('*, clients!loans_client_company_fkey(id, name), loan_payments!loan_payments_loan_company_fkey(*)')
     .eq('id', id)
+    .eq('company_id', currentCompanyId())
     .maybeSingle();
   if (error) throw error;
   if (!data) throw new Error('Préstamo no encontrado');
@@ -230,7 +349,11 @@ export async function createLoan(input: LoanInput): Promise<Loan> {
       amount: d.amount,
       interest_rate: d.interest_rate,
       loan_date: d.loan_date,
+      payment_frequency: d.payment_frequency,
+      installment_count: d.installment_count,
+      due_date: loanFinalDueDate(d.loan_date, d.payment_frequency, d.installment_count),
       notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
+      company_id: currentCompanyId(),
     })
     .select()
     .single();
@@ -249,20 +372,32 @@ export async function updateLoan(id: string, input: LoanInput): Promise<void> {
       amount: d.amount,
       interest_rate: d.interest_rate,
       loan_date: d.loan_date,
+      payment_frequency: d.payment_frequency,
+      installment_count: d.installment_count,
+      due_date: loanFinalDueDate(d.loan_date, d.payment_frequency, d.installment_count),
       notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
     })
-    .eq('id', id);
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
   await refreshLoanStatus(id);
 }
 
 export async function deleteLoan(id: string): Promise<void> {
-  const { error } = await supabase.from('loans').delete().eq('id', id);
+  const { error } = await supabase
+    .from('loans')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
 export async function setLoanStatus(id: string, status: LoanStatus): Promise<void> {
-  const { error } = await supabase.from('loans').update({ status }).eq('id', id);
+  const { error } = await supabase
+    .from('loans')
+    .update({ status })
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
@@ -275,29 +410,52 @@ export async function addLoanPayment(input: LoanPaymentInput): Promise<void> {
     amount: d.amount,
     payment_date: d.payment_date,
     notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
+    company_id: currentCompanyId(),
   });
   if (error) throw error;
   await refreshLoanStatus(d.loan_id);
 }
 
 export async function deleteLoanPayment(paymentId: string, loanId: string): Promise<void> {
-  const { error } = await supabase.from('loan_payments').delete().eq('id', paymentId);
+  const { error } = await supabase
+    .from('loan_payments')
+    .delete()
+    .eq('id', paymentId)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
   await refreshLoanStatus(loanId);
 }
 
 async function refreshLoanStatus(loanId: string): Promise<void> {
+  const companyId = currentCompanyId();
   const [paymentsRes, loanRes] = await Promise.all([
-    supabase.from('loan_payments').select('amount').eq('loan_id', loanId),
-    supabase.from('loans').select('amount, interest_rate').eq('id', loanId).maybeSingle(),
+    supabase
+      .from('loan_payments')
+      .select('id, amount, payment_date, created_at')
+      .eq('loan_id', loanId)
+      .eq('company_id', companyId),
+    supabase
+      .from('loans')
+      .select(
+        'id, loan_date, amount, interest_rate, due_date, payment_frequency, installment_count',
+      )
+      .eq('id', loanId)
+      .eq('company_id', companyId)
+      .maybeSingle(),
   ]);
   if (paymentsRes.error) throw paymentsRes.error;
   if (loanRes.error) throw loanRes.error;
   if (!loanRes.data) return;
-  const totalPaid = (paymentsRes.data ?? []).reduce((sum, p) => sum + (p.amount ?? 0), 0);
-  const totalPayable = loanRes.data.amount * (1 + (loanRes.data.interest_rate ?? 0) / 100);
-  const status: LoanStatus = totalPaid >= totalPayable ? 'paid' : 'active';
-  const { error } = await supabase.from('loans').update({ status }).eq('id', loanId);
+  const ledger = buildLoanLedger(
+    loanRes.data as unknown as LoanScheduleSource,
+    (paymentsRes.data ?? []) as unknown as LoanPaymentLike[],
+  );
+  const status: LoanStatus = ledger.totalOutstanding <= 0.5 ? 'paid' : 'active';
+  const { error } = await supabase
+    .from('loans')
+    .update({ status })
+    .eq('id', loanId)
+    .eq('company_id', companyId);
   if (error) throw error;
 }
 
@@ -312,7 +470,8 @@ function normalizeLoan(row: Record<string, unknown>): LoanWithClient {
 export async function getProducts(): Promise<ProductWithCategory[]> {
   const { data, error } = await supabase
     .from('products')
-    .select('*, categories(id, name, emoji)')
+    .select('*, categories!products_category_company_fkey(id, name, emoji)')
+    .eq('company_id', currentCompanyId())
     .order('name');
   if (error) throw error;
   return data ?? [];
@@ -321,8 +480,9 @@ export async function getProducts(): Promise<ProductWithCategory[]> {
 export async function getActiveProducts(): Promise<ProductWithCategory[]> {
   const { data, error } = await supabase
     .from('products')
-    .select('*, categories(id, name, emoji)')
+    .select('*, categories!products_category_company_fkey(id, name, emoji)')
     .eq('active', true)
+    .eq('company_id', currentCompanyId())
     .order('name');
   if (error) throw error;
   return data ?? [];
@@ -331,8 +491,9 @@ export async function getActiveProducts(): Promise<ProductWithCategory[]> {
 export async function getProduct(id: string): Promise<ProductWithCategory> {
   const { data, error } = await supabase
     .from('products')
-    .select('*, categories(id, name, emoji)')
+    .select('*, categories!products_category_company_fkey(id, name, emoji)')
     .eq('id', id)
+    .eq('company_id', currentCompanyId())
     .maybeSingle();
   if (error) throw error;
   if (!data) throw new Error('Producto no encontrado');
@@ -355,6 +516,7 @@ export async function createProduct(input: ProductInput): Promise<Product> {
       reorder_point: d.reorder_point,
       reorder_qty: d.reorder_qty,
       active: d.active,
+      company_id: currentCompanyId(),
     })
     .select()
     .single();
@@ -380,6 +542,7 @@ export async function updateProduct(id: string, input: ProductInput): Promise<Pr
       active: d.active,
     })
     .eq('id', id)
+    .eq('company_id', currentCompanyId())
     .select()
     .single();
   if (error) throw error;
@@ -387,14 +550,19 @@ export async function updateProduct(id: string, input: ProductInput): Promise<Pr
 }
 
 export async function deleteProduct(id: string): Promise<void> {
-  const { error } = await supabase.from('products').update({ active: false }).eq('id', id);
+  const { error } = await supabase
+    .from('products')
+    .update({ active: false })
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
 export async function getMovements(limit = 60): Promise<MovementWithProduct[]> {
   const { data, error } = await supabase
     .from('stock_movements')
-    .select('*, products(id, name, presentation_ml, sale_price, cost_price), clients(id, name)')
+    .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
+    .eq('company_id', currentCompanyId())
     .order('movement_date', { ascending: false })
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -406,7 +574,8 @@ export async function getMovementsByMonth(yearMonth: string, limit = 200): Promi
   const { from, to } = monthBounds(yearMonth);
   const { data, error } = await supabase
     .from('stock_movements')
-    .select('*, products(id, name, presentation_ml, sale_price, cost_price), clients(id, name)')
+    .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
+    .eq('company_id', currentCompanyId())
     .gte('movement_date', from)
     .lte('movement_date', to)
     .order('movement_date', { ascending: false })
@@ -416,17 +585,31 @@ export async function getMovementsByMonth(yearMonth: string, limit = 200): Promi
   return normalizeMovements(data ?? []);
 }
 
+export async function getMovementsByIds(ids: string[]): Promise<MovementWithProduct[]> {
+  if (ids.length === 0) return [];
+  const { data, error } = await supabase
+    .from('stock_movements')
+    .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
+    .eq('company_id', currentCompanyId())
+    .in('id', ids);
+  if (error) throw error;
+  return normalizeMovements(data ?? []);
+}
+
 export async function getInventoryReport(yearMonth: string): Promise<ProductWithMonthMovement[]> {
   const { from, to } = monthBounds(yearMonth);
+  const companyId = currentCompanyId();
   const [productsRes, movementsRes] = await Promise.all([
     supabase
       .from('products')
-      .select('*, categories(id, name, emoji)')
+      .select('*, categories!products_category_company_fkey(id, name, emoji)')
       .eq('active', true)
+      .eq('company_id', companyId)
       .order('name'),
     supabase
       .from('stock_movements')
       .select('product_id, type, quantity')
+      .eq('company_id', companyId)
       .gte('movement_date', from)
       .lte('movement_date', to),
   ]);
@@ -457,8 +640,9 @@ export async function getProductMovements(
 ): Promise<MovementWithProduct[]> {
   let query = supabase
     .from('stock_movements')
-    .select('*, products(id, name, presentation_ml, sale_price, cost_price), clients(id, name)')
-    .eq('product_id', productId);
+    .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
+    .eq('product_id', productId)
+    .eq('company_id', currentCompanyId());
   if (yearMonth) {
     const { from, to } = monthBounds(yearMonth);
     query = query.gte('movement_date', from).lte('movement_date', to);
@@ -489,9 +673,45 @@ export async function getInventoryValue(): Promise<number> {
   const { data, error } = await supabase
     .from('products')
     .select('stock_qty, cost_price')
-    .eq('active', true);
+    .eq('active', true)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
   return (data ?? []).reduce((sum, p) => sum + (p.stock_qty ?? 0) * (p.cost_price ?? 0), 0);
+}
+
+export async function applyInventoryCount(lines: InventoryCountLine[]): Promise<number> {
+  const companyId = currentCompanyId();
+  let applied = 0;
+
+  for (const line of lines) {
+    if (!Number.isInteger(line.counted_qty) || line.counted_qty < 0) {
+      throw new Error('El conteo físico debe ser un número entero positivo');
+    }
+
+    const { data, error } = await supabase
+      .from('products')
+      .select('stock_qty')
+      .eq('id', line.product_id)
+      .eq('company_id', companyId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) continue;
+
+    const delta = line.counted_qty - (data.stock_qty ?? 0);
+    if (delta === 0) continue;
+
+    await registerMovement({
+      product_id: line.product_id,
+      type: 'adjustment',
+      quantity: delta,
+      unit_price: 0,
+      movement_date: toDateString(new Date()),
+      notes: 'Conteo físico',
+    });
+    applied += 1;
+  }
+
+  return applied;
 }
 
 export async function getFinancesData(yearMonth: string): Promise<FinanceData> {
@@ -499,7 +719,8 @@ export async function getFinancesData(yearMonth: string): Promise<FinanceData> {
 
   const { data, error } = await supabase
     .from('stock_movements')
-    .select('*, products(id, name, presentation_ml, sale_price, cost_price), clients(id, name)')
+    .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
+    .eq('company_id', currentCompanyId())
     .gte('movement_date', from)
     .lte('movement_date', to)
     .order('movement_date', { ascending: false })
@@ -534,6 +755,9 @@ export async function getFinancesData(yearMonth: string): Promise<FinanceData> {
         break;
       case 'return_sale':
         returnSales += total;
+        sales -= total;
+        cost -= cogs;
+        bottlesOut -= mv.quantity;
         break;
       case 'return_purchase':
         returnPurchases += total;
@@ -575,24 +799,48 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
   const thirtyDaysAgo = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30));
   const twelveMonthsAgo = toDateString(new Date(baseYear, baseMonth - 11, 1));
 
-  const [productsRes, monthSalesRes, recentSalesRes, monthlyRes] = await Promise.all([
-    supabase.from('products').select('*').order('name'),
+  const companyId = currentCompanyId();
+  const [productsRes, monthSalesRes, recentSalesRes, monthlyRes, returnsMonthRes, returnsRes, loansRes] = await Promise.all([
+    supabase.from('products').select('*').eq('company_id', companyId).order('name'),
     supabase
       .from('stock_movements')
-      .select('product_id, quantity, unit_price, products(cost_price)')
+      .select('product_id, quantity, unit_price, products!stock_movements_product_company_fkey(cost_price)')
+      .eq('company_id', companyId)
       .eq('type', 'sale')
       .gte('movement_date', firstOfMonth)
       .lte('movement_date', to),
     supabase
       .from('stock_movements')
       .select('product_id, quantity, unit_price')
+      .eq('company_id', companyId)
       .eq('type', 'sale')
       .gte('movement_date', thirtyDaysAgo),
     supabase
       .from('stock_movements')
       .select('unit_price, quantity, movement_date')
+      .eq('company_id', companyId)
       .eq('type', 'sale')
       .gte('movement_date', twelveMonthsAgo),
+    supabase
+      .from('stock_movements')
+      .select('product_id, quantity, unit_price, products!stock_movements_product_company_fkey(cost_price)')
+      .eq('company_id', companyId)
+      .eq('type', 'return_sale')
+      .gte('movement_date', firstOfMonth)
+      .lte('movement_date', to),
+    supabase
+      .from('stock_movements')
+      .select('product_id, quantity, unit_price')
+      .eq('company_id', companyId)
+      .eq('type', 'return_sale')
+      .gte('movement_date', thirtyDaysAgo),
+    supabase
+      .from('loans')
+      .select(
+        'id, amount, interest_rate, status, loan_date, due_date, payment_frequency, installment_count, clients!loans_client_company_fkey(name), loan_payments!loan_payments_loan_company_fkey(id, amount, payment_date, created_at)',
+      )
+      .eq('company_id', companyId)
+      .order('due_date', { ascending: true }),
   ]);
 
   if (productsRes.error) throw productsRes.error;
@@ -607,9 +855,16 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
   let monthCost = 0;
   let monthBottles = 0;
   for (const mv of monthSalesRes.data ?? []) {
+    const product = Array.isArray(mv.products) ? mv.products[0] : mv.products;
     monthSales += (mv.quantity ?? 0) * (mv.unit_price ?? 0);
-    monthCost += (mv.quantity ?? 0) * (Array.isArray(mv.products) ? (mv.products[0]?.cost_price ?? 0) : 0);
+    monthCost += (mv.quantity ?? 0) * (product?.cost_price ?? 0);
     monthBottles += mv.quantity ?? 0;
+  }
+  for (const mv of returnsMonthRes.data ?? []) {
+    const product = Array.isArray(mv.products) ? mv.products[0] : mv.products;
+    monthSales -= (mv.quantity ?? 0) * (mv.unit_price ?? 0);
+    monthCost -= (mv.quantity ?? 0) * (product?.cost_price ?? 0);
+    monthBottles -= mv.quantity ?? 0;
   }
   const monthProfit = monthSales - monthCost;
   const monthMargin = monthSales > 0 ? (monthProfit / monthSales) * 100 : 0;
@@ -641,6 +896,17 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
     };
     current.quantity += mv.quantity ?? 0;
     current.revenue += (mv.quantity ?? 0) * (mv.unit_price ?? 0);
+    salesByProduct.set(mv.product_id, current);
+  }
+  for (const mv of returnsRes.data ?? []) {
+    const current = salesByProduct.get(mv.product_id) ?? {
+      product_id: mv.product_id,
+      name: '',
+      quantity: 0,
+      revenue: 0,
+    };
+    current.quantity -= mv.quantity ?? 0;
+    current.revenue -= (mv.quantity ?? 0) * (mv.unit_price ?? 0);
     salesByProduct.set(mv.product_id, current);
   }
 
@@ -713,6 +979,36 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
     entry.good = entry.value >= average;
   }
 
+  const dueSoonLimit = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
+  let activeLoanCount = 0;
+  let loanOutstanding = 0;
+  let loanDueSoon = 0;
+  let nextLoanDueDate: string | null = null;
+  const loanPreview: LoanPreview[] = [];
+  for (const loan of loansRes.error ? [] : (loansRes.data ?? [])) {
+    if (loan.status !== 'active') continue;
+    const client = Array.isArray(loan.clients) ? loan.clients[0] : loan.clients;
+    const payments = Array.isArray(loan.loan_payments) ? loan.loan_payments : [];
+    const ledger = buildLoanLedger(
+      loan as unknown as LoanScheduleSource,
+      payments as unknown as LoanPaymentLike[],
+    );
+    const balance = ledger.totalOutstanding;
+    const nextDueDate = ledger.nextPayment?.due_date ?? loan.due_date;
+    activeLoanCount += 1;
+    loanOutstanding += balance;
+    if (nextDueDate && balance > 0) {
+      if (nextDueDate <= dueSoonLimit) loanDueSoon += 1;
+      if (!nextLoanDueDate || nextDueDate < nextLoanDueDate) nextLoanDueDate = nextDueDate;
+      loanPreview.push({
+        id: loan.id,
+        clientName: client?.name ?? 'Cliente',
+        dueDate: nextDueDate,
+        balance,
+      });
+    }
+  }
+
   return {
     kpis,
     lowStock,
@@ -722,27 +1018,172 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
     suggestions,
     monthly,
     productCount: activeProducts.length,
+    loans: {
+      activeCount: activeLoanCount,
+      outstanding: loanOutstanding,
+      dueSoon: loanDueSoon,
+      nextDueDate: nextLoanDueDate,
+      preview: loanPreview.slice(0, 3),
+    },
   };
+}
+
+export async function getCompanies(): Promise<Company[]> {
+  const { data, error } = await supabase
+    .from('companies')
+    .select('*')
+    .eq('active', true)
+    .order('name');
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function createCompany(input: CompanyInput): Promise<Company> {
+  const parsed = companySchema.safeParse(input);
+  if (!parsed.success) throw parsed.error;
+  const { data: newId, error } = await supabase.rpc('create_company', {
+    company_name: sanitizeText(parsed.data.name),
+  });
+  if (error) throw error;
+  const { data, error: fetchError } = await supabase
+    .from('companies')
+    .select('*')
+    .eq('id', newId as string)
+    .single();
+  if (fetchError) throw fetchError;
+  return data;
+}
+
+export async function getCompanyMembers(): Promise<CompanyMember[]> {
+  const { data, error } = await supabase
+    .from('company_members')
+    .select('*')
+    .eq('company_id', currentCompanyId())
+    .order('created_at');
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function revokeCompanyMember(userId: string): Promise<void> {
+  const { error } = await supabase.rpc('revoke_company_member', {
+    target_user_id: userId,
+  });
+  if (error) throw error;
+}
+
+export async function bootstrapSession(): Promise<CompanySession | null> {
+  const { data, error } = await supabase.rpc('bootstrap_session');
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) {
+    setActiveCompanyId(null);
+    return null;
+  }
+  const session: CompanySession = {
+    company_id: row.company_id,
+    company_name: row.company_name,
+    role: row.role,
+    is_platform_admin: row.is_platform_admin,
+  };
+  setActiveCompanyId(session.company_id);
+  return session;
+}
+
+export async function setActiveCompany(companyId: string): Promise<void> {
+  const { error } = await supabase.rpc('set_active_company', {
+    target_company_id: companyId,
+  });
+  if (error) throw error;
+  setActiveCompanyId(companyId);
 }
 
 export async function getInvitedUsers(): Promise<InvitedUser[]> {
   const { data, error } = await supabase
     .from('invited_users')
     .select('*')
+    .eq('company_id', currentCompanyId())
     .order('created_at', { ascending: false });
   if (error) throw error;
   return data ?? [];
 }
 
 export async function deleteInvitedUser(id: string): Promise<void> {
-  const { error } = await supabase.from('invited_users').delete().eq('id', id);
+  const { error } = await supabase
+    .from('invited_users')
+    .delete()
+    .eq('id', id)
+    .eq('company_id', currentCompanyId());
   if (error) throw error;
 }
 
-export async function sendInvite(email: string): Promise<{ emailSent: boolean }> {
-  const { data, error } = await supabase.functions.invoke('invite-user', {
-    body: { email },
-  });
+export async function getMyTempPassword(): Promise<string | null> {
+  const user = (await supabase.auth.getUser()).data.user;
+  if (!user) return null;
+  const { data, error } = await supabase
+    .from('company_members')
+    .select('temp_password')
+    .eq('user_id', user.id)
+    .eq('company_id', currentCompanyId())
+    .maybeSingle();
   if (error) throw error;
-  return data ?? { emailSent: false };
+  return (data as { temp_password: string | null } | null)?.temp_password ?? null;
+}
+
+export async function clearMyTempPassword(): Promise<void> {
+  const { data, error } = await supabase.functions.invoke('clear-temp-password', { body: {} });
+  if (error) {
+    let detail = (error as { message?: string })?.message ?? 'Error al actualizar contraseña';
+    try {
+      const ctx = (error as { context?: Response }).context;
+      if (ctx && typeof ctx.json === 'function') {
+        const body = await ctx.json();
+        if (body?.error) detail = String(body.error);
+      }
+    } catch {}
+    throw new Error(detail);
+  }
+  if ((data as { error?: string } | null)?.error) throw new Error((data as { error: string }).error);
+}
+
+export async function sendInvite(input: InviteUserInput): Promise<{ emailSent: boolean; tempPassword?: string }> {
+  const parsed = inviteUserSchema.safeParse(input);
+  if (!parsed.success) throw parsed.error;
+  const { email, company_id, role } = parsed.data;
+
+  const { data: me } = await supabase.auth.getUser();
+  const inviterId = me?.user?.id ?? null;
+
+  const { data: existingMember } = await supabase
+    .from('company_members')
+    .select('id, status')
+    .eq('company_id', company_id)
+    .ilike('email', email)
+    .maybeSingle();
+
+  if (existingMember?.status === 'active') {
+    return { emailSent: false };
+  }
+
+  const { data, error } = await supabase.functions.invoke('invite-user', {
+    body: {
+      email,
+      companyId: company_id,
+      role,
+    },
+  });
+
+  if (error) {
+    let detail = (error as { message?: string })?.message ?? 'Error al invitar';
+    try {
+      const ctx = (error as { context?: Response }).context;
+      if (ctx && typeof ctx.json === 'function') {
+        const body = await ctx.json();
+        if (body?.error) detail = String(body.error);
+      }
+    } catch {}
+    throw new Error(detail);
+  }
+
+  const tempPassword = (data as { tempPassword?: string } | null)?.tempPassword;
+  return { emailSent: false, tempPassword: tempPassword ?? undefined };
 }

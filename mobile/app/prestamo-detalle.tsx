@@ -1,5 +1,5 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronLeft, HandCoins, Pencil, Plus, Trash2 } from 'lucide-react-native';
+import { AlertCircle, CalendarDays, Check, ChevronLeft, Clock, HandCoins, Pencil, Plus, Trash2 } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
 
@@ -8,7 +8,12 @@ import { Badge } from '@/components/ui/Badge';
 import { Button, IconButton, Input } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import { fmtCOP, fmtDate, toDateString } from '@/lib/format';
-import { loanOutstanding, loanPaid, loanTotalPayable } from '@/lib/loans';
+import {
+  buildLoanLedger,
+  FREQUENCY_LABELS,
+  FREQUENCY_RATE_LABELS,
+  INSTALLMENT_STATUS_META,
+} from '@/lib/loans';
 import { loanPaymentSchema } from '@/lib/validation';
 import {
   addLoanPayment,
@@ -17,7 +22,7 @@ import {
   getLoan,
   setLoanStatus,
 } from '@/services/api';
-import type { LoanPayment, LoanWithClient } from '@/types';
+import type { InstallmentStatus, LoanPayment, LoanWithClient } from '@/types';
 
 export default function PrestamoDetalleScreen() {
   const router = useRouter();
@@ -137,9 +142,22 @@ export default function PrestamoDetalleScreen() {
     );
   }
 
-  const totalPayable = loanTotalPayable(loan.amount, loan.interest_rate);
-  const paid = loanPaid(loan.payments);
-  const outstanding = loanOutstanding(loan.amount, loan.interest_rate, loan.payments);
+  const ledger = buildLoanLedger(loan, loan.payments);
+  const allocationByPaymentId = new Map(
+    ledger.allocations.map((allocation) => [allocation.payment.id, allocation]),
+  );
+  const frequency = loan.payment_frequency ?? 'monthly';
+  const plannedInstallments = loan.installment_count ?? 1;
+  const displayInstallments =
+    loan.status === 'paid'
+      ? ledger.periods.map((item) => ({ ...item, status: 'paid' as InstallmentStatus }))
+      : ledger.periods;
+  const nextPayment = loan.status === 'active' ? ledger.nextPayment : null;
+  const nextOverdue = nextPayment?.status === 'overdue';
+  const nextPartial = nextPayment?.status === 'partial';
+  const nextRemaining = nextPayment
+    ? Math.max(0, nextPayment.amount - nextPayment.applied)
+    : 0;
   const sortedPayments = [...loan.payments].sort((a, b) =>
     a.payment_date === b.payment_date
       ? (a.created_at ?? '').localeCompare(b.created_at ?? '')
@@ -170,21 +188,124 @@ export default function PrestamoDetalleScreen() {
 
       <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10 gap-4 pt-2">
         <View className="flex-row items-center justify-between">
-          <View className="flex-row items-center gap-2">
+          <View className="flex-row items-center gap-2 flex-wrap flex-1">
             <Badge label={loan.status === 'active' ? 'Activo' : 'Pagado'} tone={loan.status === 'active' ? 'amber' : 'green'} />
             {loan.interest_rate > 0 ? (
-              <Badge label={`${loan.interest_rate}% interés`} tone="blue" />
+              <Badge
+                label={`${loan.interest_rate}% ${FREQUENCY_RATE_LABELS[frequency]}`}
+                tone="blue"
+              />
             ) : (
               <Badge label="Sin interés" tone="slate" />
             )}
+            <Badge
+              label={`${FREQUENCY_LABELS[frequency]} · ${plannedInstallments} ${plannedInstallments === 1 ? 'cuota' : 'cuotas'}`}
+              tone="slate"
+            />
           </View>
           {loan.notes ? <Text className="text-xs text-stone-500 flex-1 text-right">{loan.notes}</Text> : null}
         </View>
 
         <View className="flex-row gap-3">
-          <DetailCard label="Total a pagar" value={fmtCOP(totalPayable)} />
-          <DetailCard label="Abonado" value={fmtCOP(paid)} accent="green" />
-          <DetailCard label="Saldo pendiente" value={fmtCOP(outstanding)} accent={outstanding > 0 ? 'amber' : 'green'} />
+          <DetailCard
+            label="Capital pendiente"
+            value={fmtCOP(ledger.outstandingCapital)}
+            accent={ledger.outstandingCapital > 0 ? 'amber' : 'green'}
+          />
+          <DetailCard
+            label="Interés pendiente"
+            value={fmtCOP(ledger.outstandingInterest)}
+            accent={ledger.outstandingInterest > 0 ? 'amber' : 'green'}
+          />
+          <DetailCard
+            label="Saldo pendiente"
+            value={fmtCOP(ledger.totalOutstanding)}
+            accent={ledger.totalOutstanding > 0 ? 'amber' : 'green'}
+          />
+        </View>
+
+        <View className="flex-row gap-3">
+          <DetailCard label="Capital prestado" value={fmtCOP(loan.amount)} />
+          <DetailCard label="Capital pagado" value={fmtCOP(ledger.totalCapitalPaid)} accent="green" />
+          <DetailCard label="Interés pagado" value={fmtCOP(ledger.totalInterestPaid)} accent="green" />
+        </View>
+
+        <View className="flex-row gap-3">
+          <DetailCard label="Abonado total" value={fmtCOP(ledger.totalPaid)} accent="green" />
+          <DetailCard label="Interés acumulado" value={fmtCOP(ledger.interestAccruedToDate)} />
+        </View>
+
+        <View
+          className={`rounded-2xl border p-4 gap-2 ${
+            !nextPayment
+              ? 'bg-emerald-50 border-emerald-100'
+              : nextOverdue
+                ? 'bg-rose-50 border-rose-100'
+                : nextPartial
+                  ? 'bg-amber-50 border-amber-100'
+                  : 'bg-sky-50 border-sky-100'
+          }`}>
+          <View className="flex-row items-center justify-between">
+            <View className="flex-row items-center gap-2">
+              <CalendarDays
+                size={16}
+                color={
+                  !nextPayment
+                    ? '#047857'
+                    : nextOverdue
+                      ? '#e11d48'
+                      : nextPartial
+                        ? '#b45309'
+                        : '#0369a1'
+                }
+              />
+              <Text
+                className={`text-xs font-semibold ${
+                  !nextPayment
+                    ? 'text-emerald-700'
+                    : nextOverdue
+                      ? 'text-rose-700'
+                      : nextPartial
+                        ? 'text-amber-700'
+                        : 'text-sky-700'
+                }`}>
+                {!nextPayment
+                  ? 'Préstamo al día'
+                  : nextOverdue
+                    ? 'Pago vencido'
+                    : nextPartial
+                      ? 'Capital pendiente'
+                      : 'Próximo pago'}
+              </Text>
+            </View>
+            {nextPayment ? (
+              <Badge label={INSTALLMENT_STATUS_META[nextPayment.status].label} tone={INSTALLMENT_STATUS_META[nextPayment.status].tone} />
+            ) : (
+              <Badge label="Pagado" tone="green" />
+            )}
+          </View>
+          {nextPayment ? (
+            <View className="gap-1">
+              <View className="flex-row items-end justify-between">
+                <Text
+                  className={`text-lg font-bold ${nextOverdue ? 'text-rose-700' : nextPartial ? 'text-amber-700' : 'text-sky-800'}`}>
+                  {fmtDate(nextPayment.due_date)}
+                </Text>
+                <Text className="text-sm font-bold text-stone-700">{fmtCOP(nextRemaining)}</Text>
+              </View>
+              <Text className="text-[11px] text-stone-500">
+                Interés {fmtCOP(nextPayment.interest)} · Capital {fmtCOP(nextPayment.capitalTarget)}
+              </Text>
+              {nextPayment.applied > 0 ? (
+                <Text className="text-[11px] text-stone-500">
+                  Pagado: {fmtCOP(nextPayment.interestPaid)} interés ·{' '}
+                  {fmtCOP(nextPayment.capitalPaid)} capital
+                </Text>
+              ) : null}
+            </View>
+          ) : (
+            <Text className="text-sm text-emerald-700">Capital e intereses al día.</Text>
+          )}
         </View>
 
         <View className="flex-row gap-3">
@@ -234,6 +355,50 @@ export default function PrestamoDetalleScreen() {
 
         <View className="gap-1.5">
           <Text className="text-sm font-semibold text-stone-800">
+            Calendario de cuotas ({displayInstallments.length})
+          </Text>
+          <View className="rounded-2xl bg-white border border-slate-100 overflow-hidden">
+            {displayInstallments.map((item, i) => {
+              const meta = INSTALLMENT_STATUS_META[item.status];
+              const isLast = i === displayInstallments.length - 1;
+              return (
+                <View
+                  key={item.index}
+                  className={`flex-row items-center gap-3 px-4 py-3 ${isLast ? '' : 'border-b border-slate-100'}`}>
+                  <View className={`w-8 h-8 rounded-full items-center justify-center ${installmentTone(item.status)}`}>
+                    <InstallmentIcon status={item.status} />
+                  </View>
+                  <View className="flex-1 gap-0.5">
+                    <Text className="text-sm font-semibold text-stone-800">
+                      {item.index <= plannedInstallments
+                        ? `Cuota ${item.index} de ${plannedInstallments}`
+                        : `Período adicional ${item.index - plannedInstallments}`}
+                    </Text>
+                    <Text className="text-xs text-stone-400">{fmtDate(item.due_date)}</Text>
+                    <Text className="text-[11px] text-stone-400">
+                      Capital {fmtCOP(item.capitalTarget)} · Interés {fmtCOP(item.interest)}
+                    </Text>
+                    {item.applied > 0 ? (
+                      <Text className="text-[11px] text-emerald-600">
+                        Pagado: {fmtCOP(item.interestPaid)} interés · {fmtCOP(item.capitalPaid)} capital
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View className="items-end gap-1">
+                    <Text className="text-sm font-bold text-stone-800">{fmtCOP(item.amount)}</Text>
+                    <Badge label={meta.label} tone={meta.tone} />
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+          <Text className="text-xs text-stone-400">
+            Los abonos se aplican primero a intereses pendientes y luego a capital. Pagar solo intereses no reduce el capital.
+          </Text>
+        </View>
+
+        <View className="gap-1.5">
+          <Text className="text-sm font-semibold text-stone-800">
             Abonos ({sortedPayments.length})
           </Text>
           {sortedPayments.length === 0 ? (
@@ -250,7 +415,10 @@ export default function PrestamoDetalleScreen() {
                   <HandCoins size={16} color="#047857" />
                 </View>
                 <View className="flex-1 gap-0.5">
-                  <Text className="text-sm font-semibold text-stone-800">{fmtCOP(p.amount)}</Text>
+                    <Text className="text-sm font-semibold text-stone-800">{fmtCOP(p.amount)}</Text>
+                    <Text className="text-[11px] font-semibold text-stone-500">
+                      {abonoAllocationText(allocationByPaymentId.get(p.id))}
+                    </Text>
                   <Text className="text-xs text-stone-400">{fmtDate(p.payment_date)}{p.notes ? ` · ${p.notes}` : ''}</Text>
                 </View>
                 <IconButton
@@ -290,6 +458,35 @@ export default function PrestamoDetalleScreen() {
       />
     </KeyboardAvoidingView>
   );
+}
+
+function abonoAllocationText(
+  allocation:
+    | { interestOnly: boolean; interestApplied: number; capitalApplied: number; capitalAfter: number }
+    | undefined,
+): string {
+  if (!allocation) return '';
+  const { interestApplied, capitalApplied, capitalAfter } = allocation;
+  if (allocation.interestOnly) {
+    return `Interés ${fmtCOP(interestApplied)} · Capital no se reduce · Capital restante ${fmtCOP(capitalAfter)}`;
+  }
+  if (capitalApplied > 0) {
+    return `Interés ${fmtCOP(interestApplied)} · Capital ${fmtCOP(capitalApplied)} · Capital restante ${fmtCOP(capitalAfter)}`;
+  }
+  return `Sin aplicar · Capital restante ${fmtCOP(capitalAfter)}`;
+}
+
+function installmentTone(status: InstallmentStatus): string {
+  if (status === 'paid') return 'bg-emerald-50';
+  if (status === 'overdue') return 'bg-rose-50';
+  if (status === 'next') return 'bg-sky-50';
+  return 'bg-amber-50';
+}
+
+function InstallmentIcon({ status }: { status: InstallmentStatus }) {
+  if (status === 'paid') return <Check size={16} color="#047857" />;
+  if (status === 'overdue') return <AlertCircle size={16} color="#e11d48" />;
+  return <Clock size={16} color={status === 'next' ? '#0369a1' : '#b45309'} />;
 }
 
 function DetailCard({

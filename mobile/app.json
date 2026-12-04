@@ -3,6 +3,12 @@
     "name": "WGShot",
     "slug": "wgshot",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/1310d726-ebc8-4d75-8e97-6a7fbba97b5d"
+    },
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "wgshot",
@@ -38,7 +44,8 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true
