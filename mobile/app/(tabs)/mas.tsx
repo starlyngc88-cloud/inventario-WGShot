@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import {
   BarChart3,
@@ -29,6 +30,10 @@ export default function MasScreen() {
   const [busyLogout, setBusyLogout] = useState(false);
 
   const canManage = isPlatformAdmin || role === 'owner' || role === 'admin';
+
+  const appVersion = Constants.expoConfig?.version ?? '—';
+  const versionCode = Constants.expoConfig?.android?.versionCode;
+  const versionLabel = versionCode ? `Versión ${appVersion} (${versionCode})` : `Versión ${appVersion}`;
 
   const handleLogout = async () => {
     setBusyLogout(true);
@@ -111,6 +116,7 @@ export default function MasScreen() {
           destructive
           onPress={() => setConfirmLogout(true)}
         />
+        <Text className="text-center text-xs text-stone-400 mt-1">{versionLabel}</Text>
       </ScrollView>
 
       <ConfirmDialog

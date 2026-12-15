@@ -2,7 +2,7 @@
   "expo": {
     "name": "WGShot",
     "slug": "wgshot",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -23,6 +23,7 @@
     },
     "android": {
       "package": "com.wgshot.app",
+      "versionCode": 2,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#1c1917",
