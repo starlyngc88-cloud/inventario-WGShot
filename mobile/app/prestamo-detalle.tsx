@@ -5,7 +5,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, Vi
 
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Badge } from '@/components/ui/Badge';
-import { Button, IconButton, Input } from '@/components/ui';
+import { Button, DateField, IconButton, Input } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import { fmtCOP, fmtDate, toDateString } from '@/lib/format';
 import {
@@ -13,6 +13,7 @@ import {
   FREQUENCY_LABELS,
   FREQUENCY_RATE_LABELS,
   INSTALLMENT_STATUS_META,
+  INTEREST_MODE_LABELS,
 } from '@/lib/loans';
 import { loanPaymentSchema } from '@/lib/validation';
 import {
@@ -21,6 +22,7 @@ import {
   deleteLoanPayment,
   getLoan,
   setLoanStatus,
+  updateLoanPayment,
 } from '@/services/api';
 import type { InstallmentStatus, LoanPayment, LoanWithClient } from '@/types';
 
@@ -33,7 +35,9 @@ export default function PrestamoDetalleScreen() {
   const [error, setError] = useState('');
 
   const [showAbono, setShowAbono] = useState(false);
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [abonoAmount, setAbonoAmount] = useState('');
+  const [abonoDate, setAbonoDate] = useState(toDateString(new Date()));
   const [abonoNotes, setAbonoNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -58,13 +62,46 @@ export default function PrestamoDetalleScreen() {
     }, [load]),
   );
 
+  const resetAbono = () => {
+    setEditingPaymentId(null);
+    setAbonoAmount('');
+    setAbonoDate(toDateString(new Date()));
+    setAbonoNotes('');
+  };
+
+  const toggleAbonoForm = () => {
+    if (showAbono) {
+      resetAbono();
+      setError('');
+    }
+    setShowAbono((s) => !s);
+  };
+
+  const startEditPayment = (payment: LoanPayment) => {
+    setEditingPaymentId(payment.id);
+    setAbonoAmount(String(payment.amount));
+    setAbonoDate(payment.payment_date);
+    setAbonoNotes(payment.notes ?? '');
+    setError('');
+    setShowAbono(true);
+  };
+
+  const cancelEditPayment = () => {
+    resetAbono();
+    setError('');
+  };
+
   const submitAbono = async () => {
     if (!loan) return;
     setError('');
+    if (abonoDate < loan.loan_date) {
+      setError('La fecha del abono no puede ser anterior al préstamo');
+      return;
+    }
     const parsed = loanPaymentSchema.safeParse({
       loan_id: loan.id,
       amount: abonoAmount === '' ? 0 : Number(abonoAmount),
-      payment_date: toDateString(new Date()),
+      payment_date: abonoDate,
       notes: abonoNotes,
     });
     if (!parsed.success) {
@@ -73,9 +110,12 @@ export default function PrestamoDetalleScreen() {
     }
     setBusy(true);
     try {
-      await addLoanPayment(parsed.data);
-      setAbonoAmount('');
-      setAbonoNotes('');
+      if (editingPaymentId) {
+        await updateLoanPayment(editingPaymentId, loan.id, parsed.data);
+      } else {
+        await addLoanPayment(parsed.data);
+      }
+      resetAbono();
       setShowAbono(false);
       await load();
     } catch (err) {
@@ -116,6 +156,10 @@ export default function PrestamoDetalleScreen() {
     setBusy(true);
     try {
       await deleteLoanPayment(deletingPayment.id, loan.id);
+      if (editingPaymentId === deletingPayment.id) {
+        resetAbono();
+        setShowAbono(false);
+      }
       setDeletingPayment(null);
       await load();
     } catch (err) {
@@ -198,6 +242,12 @@ export default function PrestamoDetalleScreen() {
             ) : (
               <Badge label="Sin interés" tone="slate" />
             )}
+            {loan.interest_rate > 0 ? (
+              <Badge
+                label={INTEREST_MODE_LABELS[loan.interest_mode ?? 'anticipado']}
+                tone="slate"
+              />
+            ) : null}
             <Badge
               label={`${FREQUENCY_LABELS[frequency]} · ${plannedInstallments} ${plannedInstallments === 1 ? 'cuota' : 'cuotas'}`}
               tone="slate"
@@ -324,20 +374,29 @@ export default function PrestamoDetalleScreen() {
               size="sm"
               variant={showAbono ? 'outline' : 'primary'}
               icon={!showAbono ? <Plus size={16} color="#fff" /> : undefined}
-              onPress={() => setShowAbono((s) => !s)}
+              onPress={toggleAbonoForm}
             />
           </View>
         </View>
 
         {showAbono ? (
           <View className="rounded-2xl bg-white border border-slate-100 p-4 gap-3">
-            <Text className="text-sm font-semibold text-stone-800">Nuevo abono</Text>
+            <Text className="text-sm font-semibold text-stone-800">
+              {editingPaymentId ? 'Editar abono' : 'Nuevo abono'}
+            </Text>
             <Input
               label="Valor del abono (COP) *"
               value={abonoAmount}
               onChangeText={setAbonoAmount}
               keyboardType="numeric"
               placeholder="50000"
+            />
+            <DateField
+              label="Fecha del abono *"
+              value={abonoDate}
+              onChange={setAbonoDate}
+              minimumDate={loan.loan_date}
+              modalTitle="Fecha del abono"
             />
             <Input
               label="Nota (opcional)"
@@ -347,7 +406,15 @@ export default function PrestamoDetalleScreen() {
               maxLength={200}
             />
             {error ? <Text className="text-sm text-rose-600">{error}</Text> : null}
-            <Button title="Guardar abono" size="sm" busy={busy} onPress={submitAbono} />
+            <Button
+              title={editingPaymentId ? 'Guardar cambios' : 'Guardar abono'}
+              size="sm"
+              busy={busy}
+              onPress={submitAbono}
+            />
+            {editingPaymentId ? (
+              <Button title="Cancelar edición" size="sm" variant="outline" disabled={busy} onPress={cancelEditPayment} />
+            ) : null}
           </View>
         ) : null}
 
@@ -421,6 +488,10 @@ export default function PrestamoDetalleScreen() {
                     </Text>
                   <Text className="text-xs text-stone-400">{fmtDate(p.payment_date)}{p.notes ? ` · ${p.notes}` : ''}</Text>
                 </View>
+                <IconButton
+                  icon={<Pencil size={18} color="#57534e" />}
+                  onPress={() => startEditPayment(p)}
+                />
                 <IconButton
                   icon={<Trash2 size={18} color="#e11d48" />}
                   onPress={() => setDeletingPayment(p)}

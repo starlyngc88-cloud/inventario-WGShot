@@ -45,9 +45,10 @@ import type {
   MonthlySale,
   MovementType,
   MovementWithProduct,
+  PeriodSalesSummary,
   Product,
   ProductWithCategory,
-  ProductWithMonthMovement,
+  ProductWithPeriodMovement,
   PurchaseSuggestion,
   RankItem,
 } from '@/types';
@@ -351,6 +352,7 @@ export async function createLoan(input: LoanInput): Promise<Loan> {
       loan_date: d.loan_date,
       payment_frequency: d.payment_frequency,
       installment_count: d.installment_count,
+      interest_mode: d.interest_mode,
       due_date: loanFinalDueDate(d.loan_date, d.payment_frequency, d.installment_count),
       notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
       company_id: currentCompanyId(),
@@ -374,6 +376,7 @@ export async function updateLoan(id: string, input: LoanInput): Promise<void> {
       loan_date: d.loan_date,
       payment_frequency: d.payment_frequency,
       installment_count: d.installment_count,
+      interest_mode: d.interest_mode,
       due_date: loanFinalDueDate(d.loan_date, d.payment_frequency, d.installment_count),
       notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
     })
@@ -416,6 +419,27 @@ export async function addLoanPayment(input: LoanPaymentInput): Promise<void> {
   await refreshLoanStatus(d.loan_id);
 }
 
+export async function updateLoanPayment(
+  paymentId: string,
+  loanId: string,
+  input: LoanPaymentInput,
+): Promise<void> {
+  const parsed = loanPaymentSchema.safeParse({ ...input, loan_id: loanId });
+  if (!parsed.success) throw parsed.error;
+  const d = parsed.data;
+  const { error } = await supabase
+    .from('loan_payments')
+    .update({
+      amount: d.amount,
+      payment_date: d.payment_date,
+      notes: d.notes?.trim() ? sanitizeText(d.notes) : null,
+    })
+    .eq('id', paymentId)
+    .eq('company_id', currentCompanyId());
+  if (error) throw error;
+  await refreshLoanStatus(loanId);
+}
+
 export async function deleteLoanPayment(paymentId: string, loanId: string): Promise<void> {
   const { error } = await supabase
     .from('loan_payments')
@@ -437,7 +461,7 @@ async function refreshLoanStatus(loanId: string): Promise<void> {
     supabase
       .from('loans')
       .select(
-        'id, loan_date, amount, interest_rate, due_date, payment_frequency, installment_count',
+        'id, loan_date, amount, interest_rate, due_date, payment_frequency, installment_count, interest_mode',
       )
       .eq('id', loanId)
       .eq('company_id', companyId)
@@ -570,8 +594,11 @@ export async function getMovements(limit = 60): Promise<MovementWithProduct[]> {
   return normalizeMovements(data ?? []);
 }
 
-export async function getMovementsByMonth(yearMonth: string, limit = 200): Promise<MovementWithProduct[]> {
-  const { from, to } = monthBounds(yearMonth);
+export async function getMovementsByPeriod(
+  from: string,
+  to: string,
+  limit = 200,
+): Promise<MovementWithProduct[]> {
   const { data, error } = await supabase
     .from('stock_movements')
     .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
@@ -596,8 +623,10 @@ export async function getMovementsByIds(ids: string[]): Promise<MovementWithProd
   return normalizeMovements(data ?? []);
 }
 
-export async function getInventoryReport(yearMonth: string): Promise<ProductWithMonthMovement[]> {
-  const { from, to } = monthBounds(yearMonth);
+export async function getInventoryReport(
+  from: string,
+  to: string,
+): Promise<ProductWithPeriodMovement[]> {
   const companyId = currentCompanyId();
   const [productsRes, movementsRes] = await Promise.all([
     supabase
@@ -616,13 +645,13 @@ export async function getInventoryReport(yearMonth: string): Promise<ProductWith
   if (productsRes.error) throw productsRes.error;
   if (movementsRes.error) throw movementsRes.error;
 
-  const stats = new Map<string, { monthIn: number; monthOut: number }>();
+  const stats = new Map<string, { periodIn: number; periodOut: number }>();
   for (const mv of movementsRes.data ?? []) {
-    const s = stats.get(mv.product_id) ?? { monthIn: 0, monthOut: 0 };
+    const s = stats.get(mv.product_id) ?? { periodIn: 0, periodOut: 0 };
     if (mv.type === 'purchase' || mv.type === 'return_sale') {
-      s.monthIn += mv.quantity ?? 0;
+      s.periodIn += mv.quantity ?? 0;
     } else if (mv.type === 'sale' || mv.type === 'return_purchase') {
-      s.monthOut += mv.quantity ?? 0;
+      s.periodOut += mv.quantity ?? 0;
     }
     stats.set(mv.product_id, s);
   }
@@ -630,22 +659,62 @@ export async function getInventoryReport(yearMonth: string): Promise<ProductWith
   return (productsRes.data ?? []).map((p) => ({
     ...p,
     categories: Array.isArray(p.categories) ? (p.categories[0] ?? null) : (p.categories ?? null),
-    ...(stats.get(p.id) ?? { monthIn: 0, monthOut: 0 }),
+    ...(stats.get(p.id) ?? { periodIn: 0, periodOut: 0 }),
   }));
+}
+
+export async function getPeriodSales(from: string, to: string): Promise<PeriodSalesSummary> {
+  const companyId = currentCompanyId();
+  const { data, error } = await supabase
+    .from('stock_movements')
+    .select(
+      'product_id, type, quantity, unit_price, products!stock_movements_product_company_fkey(name)',
+    )
+    .eq('company_id', companyId)
+    .in('type', ['sale', 'return_sale'])
+    .gte('movement_date', from)
+    .lte('movement_date', to);
+  if (error) throw error;
+
+  const byProduct = new Map<string, RankItem>();
+  for (const mv of data ?? []) {
+    const product = Array.isArray(mv.products) ? mv.products[0] : mv.products;
+    const current = byProduct.get(mv.product_id) ?? {
+      product_id: mv.product_id,
+      name: product?.name ?? 'Producto',
+      quantity: 0,
+      revenue: 0,
+    };
+    const sign = mv.type === 'return_sale' ? -1 : 1;
+    current.quantity += sign * (mv.quantity ?? 0);
+    current.revenue += sign * (mv.quantity ?? 0) * (mv.unit_price ?? 0);
+    byProduct.set(mv.product_id, current);
+  }
+
+  const items = [...byProduct.values()]
+    .filter((item) => item.quantity !== 0)
+    .sort((a, b) => b.quantity - a.quantity);
+
+  return {
+    from,
+    to,
+    totalBottles: items.reduce((sum, item) => sum + item.quantity, 0),
+    totalRevenue: items.reduce((sum, item) => sum + item.revenue, 0),
+    items,
+  };
 }
 
 export async function getProductMovements(
   productId: string,
-  yearMonth?: string,
+  range?: { from: string; to: string },
 ): Promise<MovementWithProduct[]> {
   let query = supabase
     .from('stock_movements')
     .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
     .eq('product_id', productId)
     .eq('company_id', currentCompanyId());
-  if (yearMonth) {
-    const { from, to } = monthBounds(yearMonth);
-    query = query.gte('movement_date', from).lte('movement_date', to);
+  if (range) {
+    query = query.gte('movement_date', range.from).lte('movement_date', range.to);
   }
   const { data, error } = await query
     .order('movement_date', { ascending: false })
@@ -660,13 +729,6 @@ function normalizeMovements(rows: Array<Record<string, unknown>>): MovementWithP
     products: Array.isArray(mv.products) ? (mv.products[0] ?? null) : (mv.products ?? null),
     client: Array.isArray(mv.clients) ? (mv.clients[0] ?? null) : (mv.clients ?? null),
   })) as MovementWithProduct[];
-}
-
-function monthBounds(yearMonth: string): { from: string; to: string } {
-  const [y, m] = yearMonth.split('-').map(Number);
-  const from = toDateString(new Date(y, m - 1, 1));
-  const to = toDateString(new Date(y, m, 0));
-  return { from, to };
 }
 
 export async function getInventoryValue(): Promise<number> {
@@ -714,9 +776,7 @@ export async function applyInventoryCount(lines: InventoryCountLine[]): Promise<
   return applied;
 }
 
-export async function getFinancesData(yearMonth: string): Promise<FinanceData> {
-  const { from, to } = monthBounds(yearMonth);
-
+export async function getFinancesData(from: string, to: string): Promise<FinanceData> {
   const { data, error } = await supabase
     .from('stock_movements')
     .select('*, products!stock_movements_product_company_fkey(id, name, presentation_ml, sale_price, cost_price), clients!stock_movements_client_company_fkey(id, name)')
@@ -789,13 +849,11 @@ export async function getFinancesData(yearMonth: string): Promise<FinanceData> {
   };
 }
 
-export async function getDashboardData(yearMonth?: string): Promise<DashboardData> {
+export async function getDashboardData(from: string, to: string): Promise<DashboardData> {
   const now = new Date();
-  const [baseYear, baseMonth] = yearMonth
-    ? yearMonth.split('-').map(Number).map((v, i) => v - (i === 1 ? 1 : 0))
-    : [now.getFullYear(), now.getMonth()];
-  const firstOfMonth = toDateString(new Date(baseYear, baseMonth, 1));
-  const to = toDateString(new Date(baseYear, baseMonth + 1, 0));
+  const periodEnd = parseDateString(to);
+  const baseYear = periodEnd.getFullYear();
+  const baseMonth = periodEnd.getMonth();
   const thirtyDaysAgo = toDateString(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30));
   const twelveMonthsAgo = toDateString(new Date(baseYear, baseMonth - 11, 1));
 
@@ -807,7 +865,7 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
       .select('product_id, quantity, unit_price, products!stock_movements_product_company_fkey(cost_price)')
       .eq('company_id', companyId)
       .eq('type', 'sale')
-      .gte('movement_date', firstOfMonth)
+      .gte('movement_date', from)
       .lte('movement_date', to),
     supabase
       .from('stock_movements')
@@ -826,7 +884,7 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
       .select('product_id, quantity, unit_price, products!stock_movements_product_company_fkey(cost_price)')
       .eq('company_id', companyId)
       .eq('type', 'return_sale')
-      .gte('movement_date', firstOfMonth)
+      .gte('movement_date', from)
       .lte('movement_date', to),
     supabase
       .from('stock_movements')
@@ -837,7 +895,7 @@ export async function getDashboardData(yearMonth?: string): Promise<DashboardDat
     supabase
       .from('loans')
       .select(
-        'id, amount, interest_rate, status, loan_date, due_date, payment_frequency, installment_count, clients!loans_client_company_fkey(name), loan_payments!loan_payments_loan_company_fkey(id, amount, payment_date, created_at)',
+        'id, amount, interest_rate, status, loan_date, due_date, payment_frequency, installment_count, interest_mode, clients!loans_client_company_fkey(name), loan_payments!loan_payments_loan_company_fkey(id, amount, payment_date, created_at)',
       )
       .eq('company_id', companyId)
       .order('due_date', { ascending: true }),

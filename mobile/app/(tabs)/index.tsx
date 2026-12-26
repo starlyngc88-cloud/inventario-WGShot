@@ -24,13 +24,14 @@ import {
   Card,
   EmptyState,
   IconButton,
-  MonthNavigator,
+  PeriodFilter,
   ScreenHeader,
   SegmentedControl,
 } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtDate, fmtQty, fmtShort, monthKey } from '@/lib/format';
+import { fmtCOP, fmtDate, fmtQty, fmtShort } from '@/lib/format';
+import { currentMonthPeriod, type Period } from '@/lib/period';
 import { getDashboardData, getFinancesData } from '@/services/api';
 import type { DashboardData, FinanceData, PurchaseSuggestion } from '@/types';
 
@@ -46,16 +47,14 @@ export default function DashboardScreen() {
   const [error, setError] = useState('');
   const [tab, setTab] = useState<DashboardTab>('resumen');
 
-  const now = new Date();
-  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
-  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
+  const [period, setPeriod] = useState<Period>(() => currentMonthPeriod());
 
   const load = useCallback(async () => {
     setError('');
     try {
       const [dashboardData, financeData] = await Promise.all([
-        getDashboardData(yearMonth),
-        getFinancesData(yearMonth),
+        getDashboardData(period.from, period.to),
+        getFinancesData(period.from, period.to),
       ]);
       setData(dashboardData);
       setFinance(financeData);
@@ -64,7 +63,7 @@ export default function DashboardScreen() {
     } finally {
       setLoading(false);
     }
-  }, [yearMonth]);
+  }, [period.from, period.to]);
 
   useFocusEffect(
     useCallback(() => {
@@ -111,11 +110,9 @@ export default function DashboardScreen() {
         className="flex-1"
         contentContainerClassName="pb-6"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
-        <MonthNavigator
-          year={cursor.year}
-          month={cursor.month}
-          onChange={(y, m) => setCursor({ year: y, month: m })}
-        />
+        <View className="mt-1">
+          <PeriodFilter value={period} onChange={setPeriod} />
+        </View>
 
         {error && !data ? (
           <View className="px-5 mt-4">
@@ -131,7 +128,7 @@ export default function DashboardScreen() {
             <View className="px-5 mt-3 gap-2">
               <View className="flex-row gap-2">
                 <KpiCard
-                  label="Ventas del mes"
+                  label="Ventas del período"
                   value={fmtCOP(data.kpis.monthSales)}
                   hint={`${data.kpis.monthMargin.toFixed(1)}% margen`}
                   icon={<TrendingUp size={16} color="#059669" />}
@@ -395,7 +392,7 @@ function FinanzasTab({ data }: { data: FinanceData | null }) {
   return (
     <>
       <Card className="gap-3">
-        <Text className="text-base font-bold text-stone-900">Detalle del mes</Text>
+        <Text className="text-base font-bold text-stone-900">Detalle del período</Text>
         <DetailRow label="Inversión en compras" value={fmtCOP(data.purchases)} />
         <DetailRow label="Botellas entrada (compras)" value={`${fmtQty(data.bottlesIn)} und`} />
         <DetailRow label="Botellas salida (ventas)" value={`${fmtQty(data.kpis.monthBottles)} und`} />

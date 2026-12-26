@@ -185,3 +185,4 @@ Políticas RLS de `invited_users`:
 - **Submit buttons:** `disabled={busy}` en todos los formularios.
 - **Stock atómico:** las operaciones que tocan `stock_qty` + insertan movimiento deben hacerse en una sola RPC (función `api.ts`) para evitar desincronización.
 - **Acceso por whitelist:** el login (`lib/auth.tsx`) valida que el usuario sea admin o esté en `invited_users`; si no, cierra sesión con error. El registro público no existe en la UI (solo se entra por invitación).
+- **Préstamos (`loans`):** incluye `interest_mode` (`anticipado` | `vencido`, default `anticipado`). Anticipado causa interés al inicio de cada período (el primero en `loan_date`); vencido al cumplirse la fecha de cuota. Ver `ai/business-rules.md`.

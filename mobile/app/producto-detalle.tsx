@@ -6,9 +6,10 @@ import { ScrollView, Text, View } from 'react-native';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { MovementItem } from '@/components/MovementItem';
 import { StockBadge } from '@/components/StockBadge';
-import { Button, Card, EmptyState, IconButton, MonthNavigator, ScreenHeader } from '@/components/ui';
+import { Button, Card, EmptyState, IconButton, PeriodFilter, ScreenHeader } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtQty, monthKey } from '@/lib/format';
+import { fmtCOP, fmtQty } from '@/lib/format';
+import { currentMonthPeriod, type Period } from '@/lib/period';
 import { deleteProduct, getProduct, getProductMovements } from '@/services/api';
 import type { MovementWithProduct, ProductWithCategory } from '@/types';
 
@@ -22,9 +23,7 @@ export default function ProductoDetalleScreen() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const now = new Date();
-  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
-  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
+  const [period, setPeriod] = useState<Period>(() => currentMonthPeriod());
 
   useFocusEffect(
     useCallback(() => {
@@ -35,7 +34,7 @@ export default function ProductoDetalleScreen() {
         try {
           const [p, mvs] = await Promise.all([
             getProduct(params.id),
-            getProductMovements(params.id, yearMonth),
+            getProductMovements(params.id, { from: period.from, to: period.to }),
           ]);
           if (cancelled) return;
           setProduct(p);
@@ -50,7 +49,7 @@ export default function ProductoDetalleScreen() {
       return () => {
         cancelled = true;
       };
-    }, [params.id, yearMonth]),
+    }, [params.id, period.from, period.to]),
   );
 
   const confirmDeactivate = async () => {
@@ -183,16 +182,12 @@ export default function ProductoDetalleScreen() {
         {error ? <Text className="text-sm text-rose-600 mt-3">{error}</Text> : null}
 
         <View className="-mx-5 mt-6">
-          <MonthNavigator
-            year={cursor.year}
-            month={cursor.month}
-            onChange={(y, m) => setCursor({ year: y, month: m })}
-          />
+          <PeriodFilter value={period} onChange={setPeriod} />
         </View>
         <Text className="text-base font-bold text-stone-900 mt-2 mb-1">Historial de movimientos</Text>
         <Card>
           {movements.length === 0 ? (
-            <Text className="text-sm text-stone-400 text-center py-4">Aún no hay movimientos para este producto</Text>
+            <Text className="text-sm text-stone-400 text-center py-4">No hay movimientos para este producto en el período</Text>
           ) : (
             movements.map((mv) => (
               <MovementItem

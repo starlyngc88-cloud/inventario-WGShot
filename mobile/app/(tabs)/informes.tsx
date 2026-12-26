@@ -4,13 +4,14 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { StockBadge } from '@/components/StockBadge';
-import { Badge, Card, EmptyState, MonthNavigator, ScreenHeader, SegmentedControl } from '@/components/ui';
+import { Badge, Card, EmptyState, PeriodFilter, ScreenHeader, SegmentedControl } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtDate, fmtQty, monthKey, monthLabel, parseDateString } from '@/lib/format';
+import { fmtCOP, fmtDate, fmtQty } from '@/lib/format';
 import { groupProductsByCategory } from '@/lib/groups';
 import { buildLoanLedger, loanPaid } from '@/lib/loans';
+import { currentMonthPeriod, periodLabel, type Period } from '@/lib/period';
 import { getInventoryReport, getLoans } from '@/services/api';
-import type { LoanWithClient, ProductWithMonthMovement } from '@/types';
+import type { LoanWithClient, ProductWithPeriodMovement } from '@/types';
 
 const REPORTS = [
   { value: 'inventario' as const, label: 'Inventario' },
@@ -23,12 +24,10 @@ const INVENTORY_VIEWS = [
 ];
 
 export default function InformesScreen() {
-  const now = new Date();
-  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
-  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
+  const [period, setPeriod] = useState<Period>(() => currentMonthPeriod());
 
   const [report, setReport] = useState<'inventario' | 'prestamos'>('inventario');
-  const [products, setProducts] = useState<ProductWithMonthMovement[]>([]);
+  const [products, setProducts] = useState<ProductWithPeriodMovement[]>([]);
   const [loans, setLoans] = useState<LoanWithClient[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -39,7 +38,10 @@ export default function InformesScreen() {
     setLoading(true);
     setError('');
     try {
-      const [inv, loansData] = await Promise.all([getInventoryReport(yearMonth), getLoans()]);
+      const [inv, loansData] = await Promise.all([
+        getInventoryReport(period.from, period.to),
+        getLoans(),
+      ]);
       setProducts(inv);
       setLoans(loansData);
     } catch (err) {
@@ -47,7 +49,7 @@ export default function InformesScreen() {
     } finally {
       setLoading(false);
     }
-  }, [yearMonth]);
+  }, [period.from, period.to]);
 
   useFocusEffect(
     useCallback(() => {
@@ -79,8 +81,8 @@ export default function InformesScreen() {
   };
 
   const monthLoans = useMemo(
-    () => loans.filter((l) => monthKey(parseDateString(l.loan_date)) === yearMonth),
-    [loans, yearMonth],
+    () => loans.filter((l) => l.loan_date >= period.from && l.loan_date <= period.to),
+    [loans, period.from, period.to],
   );
 
   const loanTotals = useMemo(() => {
@@ -124,7 +126,7 @@ export default function InformesScreen() {
           loading
             ? 'Cargando...'
             : report === 'prestamos'
-              ? `${monthLoans.length} préstamos en ${monthLabel(yearMonth)}`
+              ? `${monthLoans.length} préstamos en ${periodLabel(period)}`
               : 'Inventario general'
         }
         right={<BarChart3 size={22} color="#d97706" />}
@@ -134,11 +136,7 @@ export default function InformesScreen() {
         <SegmentedControl options={REPORTS} value={report} onChange={setReport} />
       </View>
 
-      <MonthNavigator
-        year={cursor.year}
-        month={cursor.month}
-        onChange={(y, m) => setCursor({ year: y, month: m })}
-      />
+      <PeriodFilter value={period} onChange={setPeriod} />
 
       {report === 'inventario' ? (
         <View className="px-5 pb-3">
@@ -176,7 +174,7 @@ export default function InformesScreen() {
             <EmptyState
               icon={<HandCoins size={28} color="#a8a29e" />}
               title="Sin préstamos en el mes"
-              subtitle={`No hay préstamos registrados en ${monthLabel(yearMonth)}`}
+              subtitle={`No hay préstamos registrados en ${periodLabel(period)}`}
             />
           ) : (
             <>
@@ -270,7 +268,7 @@ export default function InformesScreen() {
   );
 }
 
-function ReportRow({ product }: { product: ProductWithMonthMovement }) {
+function ReportRow({ product }: { product: ProductWithPeriodMovement }) {
   return (
     <View className="flex-row items-center gap-3 border-b border-slate-50 pb-2 last:border-b-0 last:pb-0">
       <View className="flex-1 gap-0.5">
@@ -283,11 +281,11 @@ function ReportRow({ product }: { product: ProductWithMonthMovement }) {
         <View className="flex-row items-center gap-3 mt-0.5">
           <View className="flex-row items-center gap-1">
             <ArrowDownCircle size={12} color="#059669" />
-            <Text className="text-[10px] text-stone-500">{fmtQty(product.monthIn)}</Text>
+            <Text className="text-[10px] text-stone-500">{fmtQty(product.periodIn)}</Text>
           </View>
           <View className="flex-row items-center gap-1">
             <ArrowUpCircle size={12} color="#e11d48" />
-            <Text className="text-[10px] text-stone-500">{fmtQty(product.monthOut)}</Text>
+            <Text className="text-[10px] text-stone-500">{fmtQty(product.periodOut)}</Text>
           </View>
         </View>
       </View>

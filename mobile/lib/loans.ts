@@ -1,6 +1,7 @@
 import { parseDateString, toDateString } from '@/lib/format';
 import type {
   InstallmentStatus,
+  InterestMode,
   Loan,
   LoanInstallment,
   LoanPayment,
@@ -27,6 +28,16 @@ export const FREQUENCY_RATE_LABELS: Record<PaymentFrequency, string> = {
   weekly: 'semanal',
   biweekly: 'quincenal',
   monthly: 'mensual',
+};
+
+export const INTEREST_MODE_OPTIONS: { value: InterestMode; label: string }[] = [
+  { value: 'anticipado', label: 'Anticipado' },
+  { value: 'vencido', label: 'Vencido' },
+];
+
+export const INTEREST_MODE_LABELS: Record<InterestMode, string> = {
+  anticipado: 'Interés anticipado',
+  vencido: 'Interés vencido',
 };
 
 export const INSTALLMENT_STATUS_META: Record<
@@ -85,7 +96,13 @@ export function loanFinalDueDate(
 
 export type LoanScheduleSource = Pick<
   Loan,
-  'loan_date' | 'amount' | 'interest_rate' | 'due_date' | 'payment_frequency' | 'installment_count'
+  | 'loan_date'
+  | 'amount'
+  | 'interest_rate'
+  | 'due_date'
+  | 'payment_frequency'
+  | 'installment_count'
+  | 'interest_mode'
 >;
 
 export type LoanPaymentLike = Pick<LoanPayment, 'id' | 'amount' | 'payment_date'> & {
@@ -206,6 +223,7 @@ export function buildLoanLedger(
 ): LoanLedger {
   const amount = Math.max(0, loan.amount ?? 0);
   const rate = Math.max(0, loan.interest_rate ?? 0) / 100;
+  const mode: InterestMode = loan.interest_mode ?? 'anticipado';
   const plannedPeriods =
     loan.installment_count && loan.installment_count > 0
       ? Math.max(1, Math.floor(loan.installment_count))
@@ -227,16 +245,32 @@ export function buildLoanLedger(
     accrued: false,
   }));
 
+  const accrueDate = (index: number): string => {
+    if (mode === 'vencido') return periods[index].due_date;
+    return index === 0 ? loan.loan_date : periods[index - 1].due_date;
+  };
+
+  const snappedPaymentDate = (paymentDate: string): string => {
+    if (mode === 'vencido') return paymentDate;
+    let lastDueIndex = -1;
+    for (let i = 0; i < dates.length; i += 1) {
+      if (dates[i] <= paymentDate) lastDueIndex = i;
+      else break;
+    }
+    if (lastDueIndex >= 0) return dates[lastDueIndex];
+    return dates[0] ?? paymentDate;
+  };
+
   const events: LedgerEvent[] = [
-    ...periods.map((period, index) => ({
+    ...periods.map((_, index) => ({
       kind: 'accrue' as const,
-      date: period.due_date,
+      date: accrueDate(index),
       periodIndex: index,
       tie: '',
     })),
     ...orderedPayments.map((payment) => ({
       kind: 'payment' as const,
-      date: payment.payment_date,
+      date: snappedPaymentDate(payment.payment_date),
       payment,
       tie: `${payment.created_at ?? ''}|${payment.id}`,
     })),
@@ -244,7 +278,14 @@ export function buildLoanLedger(
 
   events.sort((a, b) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
-    if (a.kind !== b.kind) return a.kind === 'accrue' ? -1 : 1;
+    if (a.kind !== b.kind) {
+      if (mode === 'anticipado') {
+        const isInception = a.date === loan.loan_date;
+        if (isInception) return a.kind === 'accrue' ? -1 : 1;
+        return a.kind === 'accrue' ? 1 : -1;
+      }
+      return a.kind === 'accrue' ? -1 : 1;
+    }
     return a.tie.localeCompare(b.tie);
   });
 
@@ -282,15 +323,17 @@ export function buildLoanLedger(
       continue;
     }
 
-    const paymentDate = event.payment.payment_date;
-    let lastDueIndex = -1;
-    for (let i = 0; i < dates.length; i += 1) {
-      if (dates[i] <= paymentDate) lastDueIndex = i;
-      else break;
-    }
-    for (let i = 0; i <= lastDueIndex; i += 1) accruePeriod(i);
-    if (interestBuckets.length === 0 && lastDueIndex + 1 < periods.length) {
-      accruePeriod(lastDueIndex + 1);
+    if (mode === 'vencido') {
+      const paymentDate = event.payment.payment_date;
+      let lastDueIndex = -1;
+      for (let i = 0; i < dates.length; i += 1) {
+        if (dates[i] <= paymentDate) lastDueIndex = i;
+        else break;
+      }
+      for (let i = 0; i <= lastDueIndex; i += 1) accruePeriod(i);
+      if (interestBuckets.length === 0 && lastDueIndex + 1 < periods.length) {
+        accruePeriod(lastDueIndex + 1);
+      }
     }
 
     let left = event.payment.amount ?? 0;

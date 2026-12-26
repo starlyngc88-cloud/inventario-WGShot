@@ -46,6 +46,7 @@ export interface Client {
 
 export type LoanStatus = 'active' | 'paid';
 export type PaymentFrequency = 'weekly' | 'biweekly' | 'monthly';
+export type InterestMode = 'vencido' | 'anticipado';
 export type InstallmentStatus = 'paid' | 'partial' | 'pending' | 'next' | 'overdue';
 
 export interface Loan {
@@ -58,6 +59,7 @@ export interface Loan {
   due_date: string | null;
   payment_frequency: PaymentFrequency;
   installment_count: number;
+  interest_mode: InterestMode;
   notes: string | null;
   company_id: string;
   user_id: string;
@@ -148,9 +150,17 @@ export interface ProductWithCategory extends Product {
   categories: Pick<Category, 'id' | 'name' | 'emoji'> | null;
 }
 
-export interface ProductWithMonthMovement extends ProductWithCategory {
-  monthIn: number;
-  monthOut: number;
+export interface ProductWithPeriodMovement extends ProductWithCategory {
+  periodIn: number;
+  periodOut: number;
+}
+
+export interface PeriodSalesSummary {
+  from: string;
+  to: string;
+  totalBottles: number;
+  totalRevenue: number;
+  items: RankItem[];
 }
 
 export interface MovementWithProduct extends StockMovement {

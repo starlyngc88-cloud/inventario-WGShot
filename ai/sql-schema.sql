@@ -490,6 +490,7 @@ create table if not exists public.loans (
   due_date date,
   payment_frequency text not null default 'monthly' check (payment_frequency in ('weekly', 'biweekly', 'monthly')),
   installment_count integer not null default 1 check (installment_count >= 1),
+  interest_mode text not null default 'anticipado' check (interest_mode in ('vencido', 'anticipado')),
   notes text,
   company_id uuid not null default public.current_company_id(),
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
@@ -498,6 +499,10 @@ create table if not exists public.loans (
 
 alter table public.loans add column if not exists payment_frequency text not null default 'monthly';
 alter table public.loans add column if not exists installment_count integer not null default 1;
+alter table public.loans add column if not exists interest_mode text not null default 'anticipado';
+do $$ begin
+  alter table public.loans add constraint loans_interest_mode_check check (interest_mode in ('vencido', 'anticipado'));
+exception when duplicate_object then null; end $$;
 alter table public.loans add column if not exists company_id uuid;
 update public.loans set company_id = '00000000-0000-0000-0000-000000000001' where company_id is null;
 alter table public.loans alter column company_id set default public.current_company_id();

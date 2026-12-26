@@ -5,10 +5,11 @@ import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { MovementItem } from '@/components/MovementItem';
 import { ReturnDialog } from '@/components/ReturnDialog';
-import { Card, EmptyState, IconButton, MonthNavigator } from '@/components/ui';
+import { Card, EmptyState, IconButton, PeriodFilter } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtDate, fmtQty, monthKey, toDateString } from '@/lib/format';
-import { getMovementsByIds, getMovementsByMonth, reverseSaleMovement } from '@/services/api';
+import { fmtCOP, fmtDate, fmtQty, toDateString } from '@/lib/format';
+import { currentMonthPeriod, type Period } from '@/lib/period';
+import { getMovementsByIds, getMovementsByPeriod, reverseSaleMovement } from '@/services/api';
 import type { MovementType, MovementWithProduct } from '@/types';
 
 type MovementFilter = 'all' | 'in' | 'out' | 'returns' | 'adjustment';
@@ -44,9 +45,7 @@ function groupMatches(group: MovementGroup, filter: MovementFilter): boolean {
 
 export default function MovimientosScreen() {
   const router = useRouter();
-  const now = new Date();
-  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
-  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
+  const [period, setPeriod] = useState<Period>(() => currentMonthPeriod());
   const [movements, setMovements] = useState<MovementWithProduct[]>([]);
   const [references, setReferences] = useState<Record<string, MovementWithProduct>>({});
   const [filter, setFilter] = useState<MovementFilter>('all');
@@ -60,7 +59,7 @@ export default function MovimientosScreen() {
     setLoading(true);
     setError('');
     try {
-      const monthly = await getMovementsByMonth(yearMonth);
+      const monthly = await getMovementsByPeriod(period.from, period.to);
       const monthlyIds = new Set(monthly.map((movement) => movement.id));
       const referenceIds = Array.from(
         new Set(
@@ -79,7 +78,7 @@ export default function MovimientosScreen() {
     } finally {
       setLoading(false);
     }
-  }, [yearMonth]);
+  }, [period.from, period.to]);
 
   useFocusEffect(
     useCallback(() => {
@@ -184,11 +183,7 @@ export default function MovimientosScreen() {
       </View>
 
       <View className="mt-3">
-        <MonthNavigator
-          year={cursor.year}
-          month={cursor.month}
-          onChange={(year, month) => setCursor({ year, month })}
-        />
+        <PeriodFilter value={period} onChange={setPeriod} />
       </View>
 
       <View className="mt-3">
@@ -225,7 +220,7 @@ export default function MovimientosScreen() {
             <EmptyState
               icon={<History size={32} color="#a8a29e" />}
               title="Sin movimientos"
-              subtitle="No hay movimientos que coincidan con este mes o filtro"
+              subtitle="No hay movimientos que coincidan con este período o filtro"
             />
           </View>
         ) : (
@@ -237,7 +232,7 @@ export default function MovimientosScreen() {
                 <Card key={group.movement.id} className="p-3">
                   {group.referenceOnly ? (
                     <Text className="text-[10px] font-semibold text-sky-700 mb-1">
-                      Movimiento original de otro mes
+                      Movimiento original de otro período
                     </Text>
                   ) : null}
                   <MovementItem

@@ -57,11 +57,14 @@ Todo cambio de stock pasa por `stock_movements` y actualiza `stock_qty` del prod
 
 ## Préstamos
 
-- CRUD completo: cliente, monto (COP), interés % por período opcional, notas. Un préstamo siempre pertenece a un cliente.
+- CRUD completo: cliente, monto (COP), interés % por período opcional, modo de interés, notas. Un préstamo siempre pertenece a un cliente.
 - **Interés:** `interest_rate` es la tasa por período de pago (mensual si la frecuencia es mensual). Cada período el interés = `capital pendiente × interest_rate/100`. No capitaliza: si no se paga, queda como interés pendiente y el siguiente período se calcula sobre el mismo capital.
+- **Modo de interés (`interest_mode`):**
+  - `anticipado` (por defecto): el interés se cobra al **inicio** de cada período. El primer interés se causa el día del préstamo (sobre el capital inicial) y, en cada fecha de cuota, se causa el interés del período nuevo sobre el capital que queda **después** de aplicar el abono de esa fecha.
+  - `vencido`: el interés se cobra al **cumplirse** cada período (en la fecha de cuota), antes de aplicar el abono de esa fecha.
 - **Capital:** el monto original no cambia. La cuota de capital es `amount / installment_count` (fija). Pagar solo intereses no reduce el capital.
-- **Abonos:** se aplican primero a interés pendiente y luego a capital. Si el abono supera interés + cuota de capital, el excedente reduce capital de inmediato. Cada abono muestra cuánto fue a interés, cuánto a capital y el capital restante. Si no hay interés vencido, un abono anterior al siguiente vencimiento se imputa al interés del período corriente (p. ej. pagos de fin de mes), evitando que pagar solo interés reduzca capital.
-- **Saldo pendiente** = capital pendiente + interés acumulado pendiente. El préstamo pasa a `paid` cuando ambos llegan a 0; se puede marcar/reabrir manualmente.
+- **Abonos:** se aplican primero a interés pendiente y luego a capital. Si el abono supera interés + cuota de capital, el excedente reduce capital de inmediato. Cada abono muestra cuánto fue a interés, cuánto a capital y el capital restante.
+- **Saldo pendiente** = capital pendiente + interés pendiente (acumulado a la fecha de hoy, menos lo pagado). El préstamo pasa a `paid` cuando ambos llegan a 0; se puede marcar/reabrir manualmente.
 - **Plan de pagos:** frecuencia (`weekly`, `biweekly`, `monthly`) + número de cuotas. Las fechas se calculan desde `loan_date`; cada cuota muestra el interés del período + la cuota de capital. Estados: pagada, parcial (interés al día y capital pendiente), próxima, pendiente, vencida (interés pendiente con fecha pasada).
 - Al eliminar un préstamo se eliminan sus abonos (on delete cascade). Un cliente con préstamos no se puede eliminar (on delete restrict) hasta resolver sus préstamos.
 - KPIs: prestado (capital original activo), por cobrar (capital + interés pendiente activo), recuperado (total abonado histórico).

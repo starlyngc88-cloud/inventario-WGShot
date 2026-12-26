@@ -4,10 +4,11 @@ import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, Text, View } from 'react-native';
 
 import { Badge } from '@/components/ui/Badge';
-import { Button, EmptyState, MonthNavigator, ScreenHeader, SegmentedControl } from '@/components/ui';
+import { Button, EmptyState, PeriodFilter, ScreenHeader, SegmentedControl } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtDate, monthKey, parseDateString } from '@/lib/format';
+import { fmtCOP, fmtDate } from '@/lib/format';
 import { buildLoanLedger, loanPaid } from '@/lib/loans';
+import { currentMonthPeriod, periodLabel, type Period } from '@/lib/period';
 import { getLoans } from '@/services/api';
 import type { LoanWithClient } from '@/types';
 
@@ -21,9 +22,7 @@ type FilterValue = 'all' | 'active' | 'paid';
 
 export default function PrestamosScreen() {
   const router = useRouter();
-  const now = new Date();
-  const [cursor, setCursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
-  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
+  const [period, setPeriod] = useState<Period>(() => currentMonthPeriod());
   const [loans, setLoans] = useState<LoanWithClient[]>([]);
   const [filter, setFilter] = useState<FilterValue>('active');
   const [loading, setLoading] = useState(true);
@@ -62,14 +61,13 @@ export default function PrestamosScreen() {
   }, [loans]);
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return loans;
     if (filter === 'active') return loans.filter((loan) => loan.status === 'active');
-    return loans.filter(
-      (loan) =>
-        loan.status === 'paid' &&
-        monthKey(parseDateString(loan.loan_date)) === yearMonth,
+    const inPeriod = loans.filter(
+      (loan) => loan.loan_date >= period.from && loan.loan_date <= period.to,
     );
-  }, [loans, filter, yearMonth]);
+    if (filter === 'all') return inPeriod;
+    return inPeriod.filter((loan) => loan.status === 'paid');
+  }, [loans, filter, period.from, period.to]);
 
   const activeCount = useMemo(() => loans.filter((l) => l.status === 'active').length, [loans]);
 
@@ -84,13 +82,9 @@ export default function PrestamosScreen() {
         }
       />
 
-      {filter === 'paid' ? (
+      {filter !== 'active' ? (
         <View className="pb-3">
-          <MonthNavigator
-            year={cursor.year}
-            month={cursor.month}
-            onChange={(y, m) => setCursor({ year: y, month: m })}
-          />
+          <PeriodFilter value={period} onChange={setPeriod} />
         </View>
       ) : null}
 
@@ -124,9 +118,11 @@ export default function PrestamosScreen() {
                     : 'Sin resultados'
             }
             subtitle={
-              filter === 'all' || filter === 'active'
+              filter === 'active'
                 ? 'Presta dinero a tus clientes y lleva el control de abonos aquí'
-                : 'No hay préstamos en este estado'
+                : filter === 'paid'
+                  ? `No hay préstamos pagados en ${periodLabel(period)}`
+                  : `No hay préstamos registrados en ${periodLabel(period)}`
             }
           />
         }

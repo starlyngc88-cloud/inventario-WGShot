@@ -94,6 +94,7 @@ export const loanSchema = z.object({
     .default(0),
   loan_date: z.string().min(1, 'Fecha inválida'),
   payment_frequency: z.enum(['weekly', 'biweekly', 'monthly']).default('monthly'),
+  interest_mode: z.enum(['vencido', 'anticipado']).default('anticipado'),
   installment_count: z.coerce
     .number({ error: 'El número de cuotas debe ser un número' })
     .int('El número de cuotas debe ser un entero')

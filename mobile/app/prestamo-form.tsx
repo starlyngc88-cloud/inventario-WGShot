@@ -1,11 +1,9 @@
-import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { CalendarDays, ChevronDown } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -15,18 +13,19 @@ import {
 } from 'react-native';
 
 import { ClientPicker } from '@/components/ClientPicker';
-import { Button, IconButton, Input, SegmentedControl } from '@/components/ui';
+import { Button, DateField, IconButton, Input, SegmentedControl } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtDate, parseDateString, toDateString } from '@/lib/format';
+import { fmtCOP, fmtDate, toDateString } from '@/lib/format';
 import {
   FREQUENCY_OPTIONS,
   FREQUENCY_RATE_LABELS,
+  INTEREST_MODE_OPTIONS,
   loanScheduleDates,
   projectLoanSchedule,
 } from '@/lib/loans';
 import { loanSchema } from '@/lib/validation';
 import { createLoan, getClients, getLoan, updateLoan } from '@/services/api';
-import type { Client, PaymentFrequency } from '@/types';
+import type { Client, InterestMode, PaymentFrequency } from '@/types';
 
 export default function PrestamoFormScreen() {
   const router = useRouter();
@@ -39,9 +38,8 @@ export default function PrestamoFormScreen() {
   const [amount, setAmount] = useState('');
   const [withInterest, setWithInterest] = useState(false);
   const [interestRate, setInterestRate] = useState('');
+  const [interestMode, setInterestMode] = useState<InterestMode>('anticipado');
   const [loanDate, setLoanDate] = useState(toDateString(new Date()));
-  const [datePickerVisible, setDatePickerVisible] = useState(false);
-  const [pendingDate, setPendingDate] = useState(new Date());
   const [frequency, setFrequency] = useState<PaymentFrequency>('monthly');
   const [installmentCount, setInstallmentCount] = useState('1');
   const [notes, setNotes] = useState('');
@@ -60,6 +58,7 @@ export default function PrestamoFormScreen() {
         setAmount(String(loan.amount));
         setWithInterest(loan.interest_rate > 0);
         setInterestRate(loan.interest_rate > 0 ? String(loan.interest_rate) : '');
+        setInterestMode(loan.interest_mode ?? 'anticipado');
         setLoanDate(loan.loan_date);
         setFrequency(loan.payment_frequency ?? 'monthly');
         setInstallmentCount(String(loan.installment_count ?? 1));
@@ -76,25 +75,6 @@ export default function PrestamoFormScreen() {
     }, [load]),
   );
 
-  const openDatePicker = () => {
-    setPendingDate(parseDateString(loanDate));
-    setDatePickerVisible(true);
-  };
-
-  const onDateChange = (event: DateTimePickerEvent, selected?: Date) => {
-    if (Platform.OS === 'android') {
-      setDatePickerVisible(false);
-      if (event.type === 'set' && selected) setLoanDate(toDateString(selected));
-      return;
-    }
-    if (selected) setPendingDate(selected);
-  };
-
-  const confirmDate = () => {
-    setLoanDate(toDateString(pendingDate));
-    setDatePickerVisible(false);
-  };
-
   const submit = async () => {
     setError('');
     if (!client) {
@@ -105,6 +85,7 @@ export default function PrestamoFormScreen() {
       client_id: client.id,
       amount: amount === '' ? 0 : Number(amount),
       interest_rate: withInterest ? Number(interestRate) : 0,
+      interest_mode: withInterest ? interestMode : 'anticipado',
       loan_date: loanDate,
       payment_frequency: frequency,
       installment_count: installmentCount === '' ? 1 : Number(installmentCount),
@@ -191,15 +172,12 @@ export default function PrestamoFormScreen() {
           placeholder="100000"
         />
 
-        <View className="gap-1.5">
-          <Text className="text-sm font-medium text-stone-700">Fecha del préstamo *</Text>
-          <Pressable
-            onPress={openDatePicker}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 flex-row items-center justify-between">
-            <Text className="text-base text-stone-900">{fmtDate(loanDate)}</Text>
-            <CalendarDays size={18} color="#a8a29e" />
-          </Pressable>
-        </View>
+        <DateField
+          label="Fecha del préstamo *"
+          value={loanDate}
+          onChange={setLoanDate}
+          modalTitle="Fecha del préstamo"
+        />
 
         <View className="rounded-xl bg-white border border-slate-100 p-4 gap-2">
           <View className="flex-row items-center justify-between">
@@ -212,17 +190,28 @@ export default function PrestamoFormScreen() {
             />
           </View>
           {withInterest ? (
-            <View className="gap-1">
-              <Input
-                label={`Interés ${FREQUENCY_RATE_LABELS[frequency]} (%)`}
-                value={interestRate}
-                onChangeText={setInterestRate}
-                keyboardType="numeric"
-                placeholder="Ej: 10 = 10%"
-              />
-              <Text className="text-xs text-stone-400">
-                Se calcula sobre el capital pendiente en cada período. Pagar solo intereses no reduce el capital.
-              </Text>
+            <View className="gap-3">
+              <View className="gap-1.5">
+                <Text className="text-sm font-medium text-stone-700">¿Cuándo se cobra el interés?</Text>
+                <SegmentedControl options={INTEREST_MODE_OPTIONS} value={interestMode} onChange={setInterestMode} />
+                <Text className="text-xs text-stone-400">
+                  {interestMode === 'anticipado'
+                    ? 'Anticipado: se cobra al inicio de cada período (el primer interés desde el día del préstamo).'
+                    : 'Vencido: se cobra al cumplirse cada período (al llegar la fecha de cuota).'}
+                </Text>
+              </View>
+              <View className="gap-1">
+                <Input
+                  label={`Interés ${FREQUENCY_RATE_LABELS[frequency]} (%)`}
+                  value={interestRate}
+                  onChangeText={setInterestRate}
+                  keyboardType="numeric"
+                  placeholder="Ej: 10 = 10%"
+                />
+                <Text className="text-xs text-stone-400">
+                  Se calcula sobre el capital pendiente en cada período. Pagar solo intereses no reduce el capital.
+                </Text>
+              </View>
             </View>
           ) : (
             <Text className="text-xs text-stone-400">
@@ -287,41 +276,6 @@ export default function PrestamoFormScreen() {
           onPress={submit}
         />
       </ScrollView>
-
-      {Platform.OS === 'android' && datePickerVisible ? (
-        <DateTimePicker
-          value={pendingDate}
-          mode="date"
-          display="calendar"
-          onChange={onDateChange}
-        />
-      ) : null}
-
-      <Modal
-        visible={Platform.OS === 'ios' && datePickerVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setDatePickerVisible(false)}>
-        <View className="flex-1 justify-end bg-black/40">
-          <View className="rounded-t-3xl bg-white px-4 pt-4 pb-8">
-            <View className="mb-2 flex-row items-center justify-between">
-              <Pressable onPress={() => setDatePickerVisible(false)}>
-                <Text className="text-sm font-medium text-stone-500">Cancelar</Text>
-              </Pressable>
-              <Text className="text-base font-semibold text-stone-900">Fecha del préstamo</Text>
-              <Pressable onPress={confirmDate}>
-                <Text className="text-sm font-semibold text-amber-700">Listo</Text>
-              </Pressable>
-            </View>
-            <DateTimePicker
-              value={pendingDate}
-              mode="date"
-              display="spinner"
-              onChange={onDateChange}
-            />
-          </View>
-        </View>
-      </Modal>
 
       <ClientPicker
         visible={pickerVisible}

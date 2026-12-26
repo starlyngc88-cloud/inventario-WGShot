@@ -1,19 +1,20 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { ArrowDownCircle, ArrowUpCircle, ChevronDown, ChevronRight, ChevronsUpDown, ClipboardCheck, DollarSign, History, Package, Plus, Scale, Search } from 'lucide-react-native';
+import { ArrowDownCircle, ArrowUpCircle, ChevronDown, ChevronRight, ChevronsUpDown, ClipboardCheck, DollarSign, History, Package, Plus, Scale, Search, TrendingUp } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { StockBadge } from '@/components/StockBadge';
-import { Card, EmptyState, ScreenHeader, SegmentedControl } from '@/components/ui';
+import { Button, Card, EmptyState, PeriodFilter, ScreenHeader, SegmentedControl } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
-import { fmtCOP, fmtQty, monthKey } from '@/lib/format';
+import { fmtCOP, fmtQty } from '@/lib/format';
 import { groupProductsByCategory } from '@/lib/groups';
 import { valuateInventory } from '@/lib/inventory';
-import { getCategories, getInventoryReport } from '@/services/api';
-import type { Category, ProductWithMonthMovement } from '@/types';
+import { periodLabel, weekPeriod, type Period } from '@/lib/period';
+import { getCategories, getInventoryReport, getPeriodSales } from '@/services/api';
+import type { Category, PeriodSalesSummary, ProductWithPeriodMovement } from '@/types';
 
-function sortProducts(products: ProductWithMonthMovement[]): ProductWithMonthMovement[] {
-  const score = (p: ProductWithMonthMovement) => {
+function sortProducts(products: ProductWithPeriodMovement[]): ProductWithPeriodMovement[] {
+  const score = (p: ProductWithPeriodMovement) => {
     if (p.stock_qty <= Math.floor(p.reorder_point / 2)) return 0;
     if (p.stock_qty <= p.reorder_point) return 1;
     return 2;
@@ -23,31 +24,35 @@ function sortProducts(products: ProductWithMonthMovement[]): ProductWithMonthMov
 
 export default function InventarioScreen() {
   const router = useRouter();
-  const [products, setProducts] = useState<ProductWithMonthMovement[]>([]);
+  const [products, setProducts] = useState<ProductWithPeriodMovement[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [sales, setSales] = useState<PeriodSalesSummary | null>(null);
+  const [showSales, setShowSales] = useState(false);
+  const [period, setPeriod] = useState<Period>(() => weekPeriod());
   const [query, setQuery] = useState('');
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [stockAlert, setStockAlert] = useState<'out' | 'low' | 'critical' | 'in' | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const now = new Date();
-  const [cursor] = useState({ year: now.getFullYear(), month: now.getMonth() });
-  const yearMonth = monthKey(new Date(cursor.year, cursor.month, 1));
-
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [prods, cats] = await Promise.all([getInventoryReport(yearMonth), getCategories()]);
+      const [prods, cats, periodSales] = await Promise.all([
+        getInventoryReport(period.from, period.to),
+        getCategories(),
+        getPeriodSales(period.from, period.to),
+      ]);
       setProducts(prods);
       setCategories(cats);
+      setSales(periodSales);
     } catch (err) {
       setError(friendlyError(err));
     } finally {
       setLoading(false);
     }
-  }, [yearMonth]);
+  }, [period.from, period.to]);
 
   useFocusEffect(
     useCallback(() => {
@@ -133,6 +138,10 @@ export default function InventarioScreen() {
         className="px-4 pt-3 pb-2"
       />
 
+      <View className="mt-2">
+        <PeriodFilter value={period} onChange={setPeriod} />
+      </View>
+
       <View className="px-4 mt-2 gap-2">
         {/* Conteo y valoración — opción de menú */}
         <Pressable
@@ -158,6 +167,26 @@ export default function InventarioScreen() {
           <StatCard label="Valor público" value={fmtCOP(valuation.saleValue)} icon={<DollarSign size={14} color="#d97706" />} color="#d97706" />
           <StatCard label="Bajo stock" value={String(lowCount)} icon={<Scale size={14} color="#e11d48" />} color="#e11d48" />
         </View>
+
+        <Pressable
+          onPress={() => setShowSales(true)}
+          accessibilityRole="button"
+          className="flex-row items-center justify-between rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+          <View className="w-9 h-9 rounded-xl bg-emerald-50 items-center justify-center shrink-0">
+            <TrendingUp size={16} color="#047857" />
+          </View>
+          <View className="flex-1 gap-0.5 min-w-0 ml-2">
+            <Text className="text-sm font-semibold text-stone-900">Botellas vendidas</Text>
+            <Text className="text-[10px] text-stone-500" numberOfLines={1}>
+              {periodLabel(period)} · {fmtCOP(sales?.totalRevenue ?? 0)} · Toca para ver detalle
+            </Text>
+          </View>
+          <View className="items-end gap-0.5 shrink-0">
+            <Text className="text-base font-bold text-emerald-700">{fmtQty(sales?.totalBottles ?? 0)}</Text>
+            <Text className="text-[10px] text-stone-400">botellas</Text>
+          </View>
+          <ChevronRight size={16} color="#a8a29e" />
+        </Pressable>
 
         {/* Búsqueda */}
         <View className="flex-row items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 py-1.5 shadow-sm">
@@ -291,6 +320,56 @@ export default function InventarioScreen() {
           </View>
         )}
       </ScrollView>
+
+      <Modal
+        visible={showSales}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowSales(false)}>
+        <Pressable className="flex-1 bg-black/40 justify-end" onPress={() => setShowSales(false)}>
+          <Pressable className="bg-white rounded-t-3xl px-5 pt-5 pb-8 gap-3" onPress={() => {}}>
+            <View className="gap-0.5">
+              <Text className="text-base font-bold text-stone-900">Botellas vendidas</Text>
+              <Text className="text-xs text-stone-500">{periodLabel(period)}</Text>
+            </View>
+            <View className="flex-row gap-3">
+              <View className="flex-1 rounded-xl bg-emerald-50 border border-emerald-100 p-3 gap-0.5">
+                <Text className="text-[10px] font-medium text-stone-500">Botellas vendidas</Text>
+                <Text className="text-base font-bold text-emerald-700">{fmtQty(sales?.totalBottles ?? 0)}</Text>
+              </View>
+              <View className="flex-1 rounded-xl bg-amber-50 border border-amber-100 p-3 gap-0.5">
+                <Text className="text-[10px] font-medium text-stone-500">Ventas</Text>
+                <Text className="text-base font-bold text-amber-700" numberOfLines={1} adjustsFontSizeToFit>
+                  {fmtCOP(sales?.totalRevenue ?? 0)}
+                </Text>
+              </View>
+            </View>
+            {!sales || sales.items.length === 0 ? (
+              <Text className="text-xs text-stone-400 text-center py-4">
+                No hay ventas registradas en este período.
+              </Text>
+            ) : (
+              <ScrollView style={{ maxHeight: 320 }}>
+                {sales.items.map((item) => (
+                  <View key={item.product_id} className="flex-row items-center gap-3 py-2 border-b border-slate-100">
+                    <View className="w-7 h-7 rounded-lg bg-emerald-50 items-center justify-center">
+                      <TrendingUp size={13} color="#047857" />
+                    </View>
+                    <View className="flex-1 gap-0.5">
+                      <Text className="text-sm font-semibold text-stone-800" numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      <Text className="text-[10px] text-stone-400">{fmtCOP(item.revenue)}</Text>
+                    </View>
+                    <Text className="text-sm font-bold text-emerald-700">{fmtQty(item.quantity)} und</Text>
+                  </View>
+                ))}
+              </ScrollView>
+            )}
+            <Button title="Cerrar" variant="outline" size="sm" onPress={() => setShowSales(false)} />
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -335,7 +414,7 @@ function FilterChip({ label, selected, onPress }: { label: string; selected: boo
   );
 }
 
-function ProductCard({ p }: { p: ProductWithMonthMovement }) {
+function ProductCard({ p }: { p: ProductWithPeriodMovement }) {
   const statusColor = p.stock_qty <= Math.floor(p.reorder_point / 2) ? '#e11d48' : p.stock_qty <= p.reorder_point ? '#d97706' : '#059669';
 
   return (
