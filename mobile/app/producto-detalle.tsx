@@ -5,13 +5,15 @@ import { ScrollView, Text, View } from 'react-native';
 
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { MovementItem } from '@/components/MovementItem';
+import { ProductFormFields, type ProductFormValues } from '@/components/ProductFormFields';
 import { StockBadge } from '@/components/StockBadge';
 import { Button, Card, EmptyState, IconButton, PeriodFilter, ScreenHeader } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
 import { fmtCOP, fmtQty } from '@/lib/format';
 import { currentMonthPeriod, type Period } from '@/lib/period';
-import { deleteProduct, getProduct, getProductMovements } from '@/services/api';
-import type { MovementWithProduct, ProductWithCategory } from '@/types';
+import { productSchema } from '@/lib/validation';
+import { deleteProduct, getCategories, getProduct, getProductMovements, updateProduct } from '@/services/api';
+import type { Category, MovementWithProduct, ProductWithCategory } from '@/types';
 
 export default function ProductoDetalleScreen() {
   const router = useRouter();
@@ -25,32 +27,98 @@ export default function ProductoDetalleScreen() {
 
   const [period, setPeriod] = useState<Period>(() => currentMonthPeriod());
 
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [editMode, setEditMode] = useState(false);
+  const [form, setForm] = useState<ProductFormValues | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [p, mvs] = await Promise.all([
+        getProduct(params.id),
+        getProductMovements(params.id, { from: period.from, to: period.to }),
+      ]);
+      setProduct(p);
+      setMovements(mvs);
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [params.id, period.from, period.to]);
+
   useFocusEffect(
     useCallback(() => {
-      let cancelled = false;
-      async function load() {
-        setLoading(true);
-        setError('');
-        try {
-          const [p, mvs] = await Promise.all([
-            getProduct(params.id),
-            getProductMovements(params.id, { from: period.from, to: period.to }),
-          ]);
-          if (cancelled) return;
-          setProduct(p);
-          setMovements(mvs);
-        } catch (err) {
-          if (!cancelled) setError(friendlyError(err));
-        } finally {
-          if (!cancelled) setLoading(false);
-        }
-      }
       load();
-      return () => {
-        cancelled = true;
-      };
-    }, [params.id, period.from, period.to]),
+    }, [load]),
   );
+
+  const updateForm = <K extends keyof ProductFormValues>(key: K, value: ProductFormValues[K]) => {
+    setForm((f) => (f ? { ...f, [key]: value } : f));
+  };
+
+  const startEdit = async () => {
+    if (!product) return;
+    setEditError('');
+    setError('');
+    setForm({
+      name: product.name,
+      brand: product.brand ?? '',
+      categoryId: product.category_id,
+      presentationMl: String(product.presentation_ml),
+      costPrice: String(product.cost_price),
+      salePrice: String(product.sale_price),
+      reorderPoint: String(product.reorder_point),
+      reorderQty: String(product.reorder_qty),
+      active: product.active,
+    });
+    setEditMode(true);
+    try {
+      setCategories(await getCategories());
+    } catch (err) {
+      setEditError(friendlyError(err));
+    }
+  };
+
+  const cancelEdit = () => {
+    setEditMode(false);
+    setForm(null);
+    setEditError('');
+  };
+
+  const submitEdit = async () => {
+    if (!form) return;
+    setEditError('');
+    const parsed = productSchema.safeParse({
+      name: form.name,
+      brand: form.brand,
+      category_id: form.categoryId,
+      presentation_ml: form.presentationMl,
+      cost_price: form.costPrice,
+      sale_price: form.salePrice,
+      reorder_point: form.reorderPoint,
+      reorder_qty: form.reorderQty,
+      active: form.active,
+    });
+    if (!parsed.success) {
+      setEditError(parsed.error.issues[0]?.message ?? 'Datos inválidos');
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await updateProduct(params.id, parsed.data);
+      setEditMode(false);
+      setForm(null);
+      await load();
+    } catch (err) {
+      setEditError(friendlyError(err));
+    } finally {
+      setEditBusy(false);
+    }
+  };
 
   const confirmDeactivate = async () => {
     setBusy(true);
@@ -97,13 +165,26 @@ export default function ProductoDetalleScreen() {
       <View className="px-2 pt-4 flex-row items-center">
         <IconButton icon={<ChevronLeft size={24} color="#1c1917" />} onPress={() => router.back()} />
         <View className="flex-1" />
-        <IconButton
-          icon={<Pencil size={20} color="#57534e" />}
-          onPress={() => router.push({ pathname: '/producto-form', params: { id: product.id } })}
-        />
+        {!editMode ? <IconButton icon={<Pencil size={20} color="#57534e" />} onPress={startEdit} /> : null}
       </View>
 
-      <ScrollView contentContainerClassName="px-5 pb-10" className="flex-1">
+      <ScrollView contentContainerClassName="px-5 pb-10" className="flex-1" keyboardShouldPersistTaps="handled">
+        {editMode && form ? (
+          <View className="gap-4">
+            <ScreenHeader title="Editar producto" subtitle="Los cambios se guardan en este producto" />
+            <ProductFormFields values={form} onChange={updateForm} categories={categories} showActive showHelp />
+            {editError ? <Text className="text-sm text-rose-600">{editError}</Text> : null}
+            <View className="flex-row gap-3">
+              <View className="flex-1">
+                <Button title="Cancelar" variant="outline" disabled={editBusy} onPress={cancelEdit} />
+              </View>
+              <View className="flex-1">
+                <Button title="Guardar cambios" busy={editBusy} onPress={submitEdit} />
+              </View>
+            </View>
+          </View>
+        ) : (
+          <>
         <ScreenHeader
           title={product.name}
           subtitle={product.brand ? `${product.brand} · ${product.presentation_ml} ml` : `${product.presentation_ml} ml`}
@@ -212,6 +293,8 @@ export default function ProductoDetalleScreen() {
           disabled={!product.active}
           onPress={() => setConfirmDelete(true)}
         />
+          </>
+        )}
       </ScrollView>
 
       <ConfirmDialog

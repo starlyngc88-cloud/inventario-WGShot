@@ -212,8 +212,8 @@ function LoanRow({ loan, onPress }: { loan: LoanWithClient; onPress: () => void 
       <View className="items-end gap-0.5">
         {isActive ? (
           <>
-            <Text className="text-sm font-bold text-stone-800">{fmtCOP(outstanding)}</Text>
-            <Text className="text-xs font-semibold text-rose-600">Saldo pendiente</Text>
+            <Text className="text-sm font-bold text-stone-800">{fmtCOP(ledger.outstandingCapital)}</Text>
+            <Text className="text-[10px] font-semibold text-rose-600">Saldo más capital: {fmtCOP(outstanding)}</Text>
           </>
         ) : (
           <Text className="text-sm font-bold text-emerald-700">Pagado</Text>

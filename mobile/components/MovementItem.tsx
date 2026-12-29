@@ -56,36 +56,38 @@ export function MovementItem({
   const returned = returnedQuantity ?? 0;
 
   return (
-    <View className="flex-row items-center gap-3 py-2.5">
-      <View className={`w-10 h-10 rounded-full items-center justify-center ${iconBg[meta.tone]}`}>
-        <Icon size={18} color={iconColors[meta.tone]} />
+    <View className="flex-row items-center gap-2.5 py-2.5">
+      <View className={`w-8 h-8 rounded-full items-center justify-center ${iconBg[meta.tone]}`}>
+        <Icon size={15} color={iconColors[meta.tone]} />
       </View>
-      <View className="flex-1 gap-0.5">
-        <Text className="text-sm font-semibold text-stone-800" numberOfLines={1}>
-          {productName}
-        </Text>
+      <View className="flex-1 min-w-0">
         <View className="flex-row items-center gap-2">
-          <Text className="text-xs text-stone-400">{date}</Text>
+          <Text className="text-[13px] font-semibold text-stone-800 flex-1" numberOfLines={1}>
+            {productName}
+          </Text>
+          <Text className="text-[10px] text-stone-400">{date}</Text>
+        </View>
+        <View className="flex-row items-center gap-1.5 mt-0.5">
           <Badge label={meta.label} tone={meta.tone} />
           {clientName ? (
-            <View className="flex-row items-center gap-1">
-              <User size={11} color="#a8a29e" />
-              <Text className="text-xs text-stone-400" numberOfLines={1}>
+            <View className="flex-row items-center gap-1 flex-1 min-w-0">
+              <User size={10} color="#a8a29e" />
+              <Text className="text-[10px] text-stone-400" numberOfLines={1}>
                 {clientName}
               </Text>
             </View>
           ) : null}
         </View>
       </View>
-      <View className="items-end gap-0.5">
-        <Text className={`text-sm font-bold ${positive ? 'text-emerald-600' : 'text-rose-600'}`}>
+      <View className="items-end min-w-[72px]">
+        <Text className={`text-[13px] font-bold ${positive ? 'text-emerald-600' : 'text-rose-600'}`}>
           {positive ? '+' : ''}
           {fmtQty(signed)}
         </Text>
-        {total !== null && total > 0 ? <Text className="text-xs text-stone-500">{fmtCOP(total)}</Text> : null}
+        {total !== null && total > 0 ? <Text className="text-[10px] text-stone-500">{fmtCOP(total)}</Text> : null}
         {type === 'sale' && returned > 0 ? (
           <Text className="text-[10px] font-semibold text-amber-700">
-            Devuelto {fmtQty(returned)}/{fmtQty(quantity)}
+            Dev. {fmtQty(returned)}/{fmtQty(quantity)}
           </Text>
         ) : null}
       </View>

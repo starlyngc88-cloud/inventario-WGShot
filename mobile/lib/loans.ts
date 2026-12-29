@@ -250,17 +250,6 @@ export function buildLoanLedger(
     return index === 0 ? loan.loan_date : periods[index - 1].due_date;
   };
 
-  const snappedPaymentDate = (paymentDate: string): string => {
-    if (mode === 'vencido') return paymentDate;
-    let lastDueIndex = -1;
-    for (let i = 0; i < dates.length; i += 1) {
-      if (dates[i] <= paymentDate) lastDueIndex = i;
-      else break;
-    }
-    if (lastDueIndex >= 0) return dates[lastDueIndex];
-    return dates[0] ?? paymentDate;
-  };
-
   const events: LedgerEvent[] = [
     ...periods.map((_, index) => ({
       kind: 'accrue' as const,
@@ -270,7 +259,7 @@ export function buildLoanLedger(
     })),
     ...orderedPayments.map((payment) => ({
       kind: 'payment' as const,
-      date: snappedPaymentDate(payment.payment_date),
+      date: payment.payment_date,
       payment,
       tie: `${payment.created_at ?? ''}|${payment.id}`,
     })),
@@ -279,11 +268,6 @@ export function buildLoanLedger(
   events.sort((a, b) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
     if (a.kind !== b.kind) {
-      if (mode === 'anticipado') {
-        const isInception = a.date === loan.loan_date;
-        if (isInception) return a.kind === 'accrue' ? -1 : 1;
-        return a.kind === 'accrue' ? 1 : -1;
-      }
       return a.kind === 'accrue' ? -1 : 1;
     }
     return a.tie.localeCompare(b.tie);

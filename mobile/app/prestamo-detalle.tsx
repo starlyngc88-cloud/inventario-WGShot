@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, View } from 'react-native';
 
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { LoanFormFields, type LoanFormValues } from '@/components/LoanFormFields';
 import { Badge } from '@/components/ui/Badge';
 import { Button, DateField, IconButton, Input } from '@/components/ui';
 import { friendlyError } from '@/lib/errors';
@@ -15,16 +16,18 @@ import {
   INSTALLMENT_STATUS_META,
   INTEREST_MODE_LABELS,
 } from '@/lib/loans';
-import { loanPaymentSchema } from '@/lib/validation';
+import { loanPaymentSchema, loanSchema } from '@/lib/validation';
 import {
   addLoanPayment,
   deleteLoan,
   deleteLoanPayment,
+  getClients,
   getLoan,
   setLoanStatus,
+  updateLoan,
   updateLoanPayment,
 } from '@/services/api';
-import type { InstallmentStatus, LoanPayment, LoanWithClient } from '@/types';
+import type { Client, InstallmentStatus, LoanPayment, LoanWithClient } from '@/types';
 
 export default function PrestamoDetalleScreen() {
   const router = useRouter();
@@ -35,11 +38,23 @@ export default function PrestamoDetalleScreen() {
   const [error, setError] = useState('');
 
   const [showAbono, setShowAbono] = useState(false);
-  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [abonoAmount, setAbonoAmount] = useState('');
   const [abonoDate, setAbonoDate] = useState(toDateString(new Date()));
   const [abonoNotes, setAbonoNotes] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [editAmount, setEditAmount] = useState('');
+  const [editDate, setEditDate] = useState(toDateString(new Date()));
+  const [editNotes, setEditNotes] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState('');
+
+  const [clients, setClients] = useState<Client[]>([]);
+  const [editLoanMode, setEditLoanMode] = useState(false);
+  const [loanForm, setLoanForm] = useState<LoanFormValues | null>(null);
+  const [loanEditBusy, setLoanEditBusy] = useState(false);
+  const [loanEditError, setLoanEditError] = useState('');
 
   const [confirmDeleteLoan, setConfirmDeleteLoan] = useState(false);
   const [deletingPayment, setDeletingPayment] = useState<LoanPayment | null>(null);
@@ -63,10 +78,17 @@ export default function PrestamoDetalleScreen() {
   );
 
   const resetAbono = () => {
-    setEditingPaymentId(null);
     setAbonoAmount('');
     setAbonoDate(toDateString(new Date()));
     setAbonoNotes('');
+  };
+
+  const clearEditPayment = () => {
+    setEditingPaymentId(null);
+    setEditAmount('');
+    setEditDate(toDateString(new Date()));
+    setEditNotes('');
+    setEditError('');
   };
 
   const toggleAbonoForm = () => {
@@ -79,16 +101,80 @@ export default function PrestamoDetalleScreen() {
 
   const startEditPayment = (payment: LoanPayment) => {
     setEditingPaymentId(payment.id);
-    setAbonoAmount(String(payment.amount));
-    setAbonoDate(payment.payment_date);
-    setAbonoNotes(payment.notes ?? '');
+    setEditAmount(String(payment.amount));
+    setEditDate(payment.payment_date);
+    setEditNotes(payment.notes ?? '');
+    setEditError('');
     setError('');
-    setShowAbono(true);
   };
 
-  const cancelEditPayment = () => {
-    resetAbono();
+  const updateLoanForm = <K extends keyof LoanFormValues>(key: K, value: LoanFormValues[K]) => {
+    setLoanForm((f) => (f ? { ...f, [key]: value } : f));
+  };
+
+  const startEditLoan = async () => {
+    if (!loan) return;
     setError('');
+    setLoanEditError('');
+    setShowAbono(false);
+    clearEditPayment();
+    setLoanForm({
+      client: loan.client ?? null,
+      amount: String(loan.amount),
+      withInterest: loan.interest_rate > 0,
+      interestRate: loan.interest_rate > 0 ? String(loan.interest_rate) : '',
+      interestMode: loan.interest_mode ?? 'anticipado',
+      loanDate: loan.loan_date,
+      frequency: loan.payment_frequency ?? 'monthly',
+      installmentCount: String(loan.installment_count ?? 1),
+      notes: loan.notes ?? '',
+    });
+    setEditLoanMode(true);
+    try {
+      setClients(await getClients());
+    } catch (err) {
+      setLoanEditError(friendlyError(err));
+    }
+  };
+
+  const cancelEditLoan = () => {
+    setEditLoanMode(false);
+    setLoanForm(null);
+    setLoanEditError('');
+  };
+
+  const submitEditLoan = async () => {
+    if (!loan || !loanForm) return;
+    setLoanEditError('');
+    if (!loanForm.client) {
+      setLoanEditError('Selecciona un cliente');
+      return;
+    }
+    const parsed = loanSchema.safeParse({
+      client_id: loanForm.client.id,
+      amount: loanForm.amount === '' ? 0 : Number(loanForm.amount),
+      interest_rate: loanForm.withInterest ? Number(loanForm.interestRate) : 0,
+      interest_mode: loanForm.withInterest ? loanForm.interestMode : 'anticipado',
+      loan_date: loanForm.loanDate,
+      payment_frequency: loanForm.frequency,
+      installment_count: loanForm.installmentCount === '' ? 1 : Number(loanForm.installmentCount),
+      notes: loanForm.notes,
+    });
+    if (!parsed.success) {
+      setLoanEditError(parsed.error.issues[0]?.message ?? 'Datos inválidos');
+      return;
+    }
+    setLoanEditBusy(true);
+    try {
+      await updateLoan(loan.id, parsed.data);
+      setEditLoanMode(false);
+      setLoanForm(null);
+      await load();
+    } catch (err) {
+      setLoanEditError(friendlyError(err));
+    } finally {
+      setLoanEditBusy(false);
+    }
   };
 
   const submitAbono = async () => {
@@ -110,11 +196,7 @@ export default function PrestamoDetalleScreen() {
     }
     setBusy(true);
     try {
-      if (editingPaymentId) {
-        await updateLoanPayment(editingPaymentId, loan.id, parsed.data);
-      } else {
-        await addLoanPayment(parsed.data);
-      }
+      await addLoanPayment(parsed.data);
       resetAbono();
       setShowAbono(false);
       await load();
@@ -122,6 +204,35 @@ export default function PrestamoDetalleScreen() {
       setError(friendlyError(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const submitEditPayment = async (paymentId: string) => {
+    if (!loan) return;
+    setEditError('');
+    if (editDate < loan.loan_date) {
+      setEditError('La fecha del abono no puede ser anterior al préstamo');
+      return;
+    }
+    const parsed = loanPaymentSchema.safeParse({
+      loan_id: loan.id,
+      amount: editAmount === '' ? 0 : Number(editAmount),
+      payment_date: editDate,
+      notes: editNotes,
+    });
+    if (!parsed.success) {
+      setEditError(parsed.error.issues[0]?.message ?? 'Datos inválidos');
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await updateLoanPayment(paymentId, loan.id, parsed.data);
+      clearEditPayment();
+      await load();
+    } catch (err) {
+      setEditError(friendlyError(err));
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -157,8 +268,7 @@ export default function PrestamoDetalleScreen() {
     try {
       await deleteLoanPayment(deletingPayment.id, loan.id);
       if (editingPaymentId === deletingPayment.id) {
-        resetAbono();
-        setShowAbono(false);
+        clearEditPayment();
       }
       setDeletingPayment(null);
       await load();
@@ -190,6 +300,32 @@ export default function PrestamoDetalleScreen() {
   const allocationByPaymentId = new Map(
     ledger.allocations.map((allocation) => [allocation.payment.id, allocation]),
   );
+  if (__DEV__) {
+    console.log(
+      '[prestamo-debug]',
+      JSON.stringify({
+        id: loan.id,
+        client: loan.client?.name ?? null,
+        amount: loan.amount,
+        rate: loan.interest_rate,
+        mode: loan.interest_mode,
+        loanDate: loan.loan_date,
+        totalPaid: ledger.totalPaid,
+        interestPaid: ledger.totalInterestPaid,
+        capitalPaid: ledger.totalCapitalPaid,
+        interestAccrued: ledger.interestAccruedToDate,
+        interestPending: ledger.outstandingInterest,
+        capitalPending: ledger.outstandingCapital,
+        payments: ledger.allocations.map((a) => ({
+          date: a.payment.payment_date,
+          amount: a.payment.amount,
+          interestApplied: a.interestApplied,
+          capitalApplied: a.capitalApplied,
+          capitalAfter: a.capitalAfter,
+        })),
+      }),
+    );
+  }
   const frequency = loan.payment_frequency ?? 'monthly';
   const plannedInstallments = loan.installment_count ?? 1;
   const displayInstallments =
@@ -220,17 +356,35 @@ export default function PrestamoDetalleScreen() {
           </Text>
           <Text className="text-xs text-stone-500">Préstamo del {fmtDate(loan.loan_date)}</Text>
         </View>
-        <IconButton
-          icon={<Pencil size={20} color="#57534e" />}
-          onPress={() => router.push(`/prestamo-form?id=${loan.id}`)}
-        />
+        {!editLoanMode ? (
+          <IconButton icon={<Pencil size={20} color="#57534e" />} onPress={startEditLoan} />
+        ) : null}
         <IconButton
           icon={<Trash2 size={20} color="#e11d48" />}
           onPress={() => setConfirmDeleteLoan(true)}
         />
       </View>
 
-      <ScrollView className="flex-1" contentContainerClassName="px-5 pb-10 gap-4 pt-2">
+      <ScrollView
+        className="flex-1"
+        contentContainerClassName="px-5 pb-10 gap-4 pt-2"
+        keyboardShouldPersistTaps="handled">
+        {editLoanMode && loanForm ? (
+          <View className="gap-4">
+            <Text className="text-base font-bold text-stone-900">Editar préstamo</Text>
+            <LoanFormFields values={loanForm} onChange={updateLoanForm} clients={clients} />
+            {loanEditError ? <Text className="text-sm text-rose-600">{loanEditError}</Text> : null}
+            <View className="flex-row gap-3">
+              <View className="flex-1">
+                <Button title="Cancelar" variant="outline" disabled={loanEditBusy} onPress={cancelEditLoan} />
+              </View>
+              <View className="flex-1">
+                <Button title="Guardar cambios" busy={loanEditBusy} onPress={submitEditLoan} />
+              </View>
+            </View>
+          </View>
+        ) : (
+          <>
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center gap-2 flex-wrap flex-1">
             <Badge label={loan.status === 'active' ? 'Activo' : 'Pagado'} tone={loan.status === 'active' ? 'amber' : 'green'} />
@@ -381,9 +535,7 @@ export default function PrestamoDetalleScreen() {
 
         {showAbono ? (
           <View className="rounded-2xl bg-white border border-slate-100 p-4 gap-3">
-            <Text className="text-sm font-semibold text-stone-800">
-              {editingPaymentId ? 'Editar abono' : 'Nuevo abono'}
-            </Text>
+            <Text className="text-sm font-semibold text-stone-800">Nuevo abono</Text>
             <Input
               label="Valor del abono (COP) *"
               value={abonoAmount}
@@ -406,15 +558,7 @@ export default function PrestamoDetalleScreen() {
               maxLength={200}
             />
             {error ? <Text className="text-sm text-rose-600">{error}</Text> : null}
-            <Button
-              title={editingPaymentId ? 'Guardar cambios' : 'Guardar abono'}
-              size="sm"
-              busy={busy}
-              onPress={submitAbono}
-            />
-            {editingPaymentId ? (
-              <Button title="Cancelar edición" size="sm" variant="outline" disabled={busy} onPress={cancelEditPayment} />
-            ) : null}
+            <Button title="Guardar abono" size="sm" busy={busy} onPress={submitAbono} />
           </View>
         ) : null}
 
@@ -476,30 +620,81 @@ export default function PrestamoDetalleScreen() {
               </Text>
             </View>
           ) : (
-            sortedPayments.map((p) => (
-              <View key={p.id} className="flex-row items-center gap-3 py-3 border-b border-slate-100">
-                <View className="w-9 h-9 rounded-full bg-emerald-50 items-center justify-center">
-                  <HandCoins size={16} color="#047857" />
+            sortedPayments.map((p) =>
+              editingPaymentId === p.id ? (
+                <View
+                  key={p.id}
+                  className="rounded-2xl bg-white border border-amber-200 p-3 gap-3 my-1">
+                  <Text className="text-sm font-semibold text-stone-800">Editar abono</Text>
+                  <Input
+                    label="Valor del abono (COP) *"
+                    value={editAmount}
+                    onChangeText={setEditAmount}
+                    keyboardType="numeric"
+                    placeholder="50000"
+                  />
+                  <DateField
+                    label="Fecha del abono *"
+                    value={editDate}
+                    onChange={setEditDate}
+                    minimumDate={loan.loan_date}
+                    modalTitle="Fecha del abono"
+                  />
+                  <Input
+                    label="Nota (opcional)"
+                    value={editNotes}
+                    onChangeText={setEditNotes}
+                    placeholder="Ej: abono en efectivo"
+                    maxLength={200}
+                  />
+                  {editError ? <Text className="text-sm text-rose-600">{editError}</Text> : null}
+                  <View className="flex-row gap-3">
+                    <View className="flex-1">
+                      <Button
+                        title="Cancelar"
+                        size="sm"
+                        variant="outline"
+                        disabled={editBusy}
+                        onPress={clearEditPayment}
+                      />
+                    </View>
+                    <View className="flex-1">
+                      <Button
+                        title="Guardar cambios"
+                        size="sm"
+                        busy={editBusy}
+                        onPress={() => submitEditPayment(p.id)}
+                      />
+                    </View>
+                  </View>
                 </View>
-                <View className="flex-1 gap-0.5">
+              ) : (
+                <View key={p.id} className="flex-row items-center gap-3 py-3 border-b border-slate-100">
+                  <View className="w-9 h-9 rounded-full bg-emerald-50 items-center justify-center">
+                    <HandCoins size={16} color="#047857" />
+                  </View>
+                  <View className="flex-1 gap-0.5">
                     <Text className="text-sm font-semibold text-stone-800">{fmtCOP(p.amount)}</Text>
                     <Text className="text-[11px] font-semibold text-stone-500">
                       {abonoAllocationText(allocationByPaymentId.get(p.id))}
                     </Text>
-                  <Text className="text-xs text-stone-400">{fmtDate(p.payment_date)}{p.notes ? ` · ${p.notes}` : ''}</Text>
+                    <Text className="text-xs text-stone-400">{fmtDate(p.payment_date)}{p.notes ? ` · ${p.notes}` : ''}</Text>
+                  </View>
+                  <IconButton
+                    icon={<Pencil size={18} color="#57534e" />}
+                    onPress={() => startEditPayment(p)}
+                  />
+                  <IconButton
+                    icon={<Trash2 size={18} color="#e11d48" />}
+                    onPress={() => setDeletingPayment(p)}
+                  />
                 </View>
-                <IconButton
-                  icon={<Pencil size={18} color="#57534e" />}
-                  onPress={() => startEditPayment(p)}
-                />
-                <IconButton
-                  icon={<Trash2 size={18} color="#e11d48" />}
-                  onPress={() => setDeletingPayment(p)}
-                />
-              </View>
-            ))
+              ),
+            )
           )}
         </View>
+          </>
+        )}
       </ScrollView>
 
       <ConfirmDialog

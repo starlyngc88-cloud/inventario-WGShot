@@ -1,8 +1,9 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Modal, Pressable, Text, View } from 'react-native';
 
 import {
+  PERIOD_NAMES,
   PERIOD_OPTIONS,
   customPeriod,
   isCurrentPeriod,
@@ -13,7 +14,6 @@ import {
   type PeriodPreset,
 } from '@/lib/period';
 
-import { Badge } from './Badge';
 import { Button } from './Button';
 import { DateField } from './DateField';
 
@@ -24,11 +24,13 @@ interface PeriodFilterProps {
 
 export function PeriodFilter({ value, onChange }: PeriodFilterProps) {
   const [customVisible, setCustomVisible] = useState(false);
+  const [presetOpen, setPresetOpen] = useState(false);
   const [draftFrom, setDraftFrom] = useState(value.from);
   const [draftTo, setDraftTo] = useState(value.to);
   const [error, setError] = useState('');
 
   const selectPreset = (preset: PeriodPreset) => {
+    setPresetOpen(false);
     if (preset === 'custom') {
       setDraftFrom(value.from);
       setDraftTo(value.to);
@@ -61,53 +63,66 @@ export function PeriodFilter({ value, onChange }: PeriodFilterProps) {
   const canShift = value.preset !== 'custom';
 
   return (
-    <View>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={{ flexGrow: 0 }}
-        contentContainerClassName="px-5 gap-2">
-        {PERIOD_OPTIONS.map((option) => {
-          const selected = value.preset === option.value;
-          return (
-            <Pressable
-              key={option.value}
-              onPress={() => selectPreset(option.value)}
-              accessibilityRole="button"
-              accessibilityState={{ selected }}
-              className={`px-3 py-1.5 rounded-full border ${
-                selected ? 'bg-amber-600 border-amber-600' : 'bg-white border-slate-200'
-              }`}>
-              <Text className={`text-xs font-medium ${selected ? 'text-white' : 'text-stone-600'}`}>
-                {option.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      <View className="px-5 mt-2 flex-row items-center justify-between">
+    <View className="px-4">
+      <View className="flex-row items-center rounded-2xl bg-white border border-slate-200 px-1 py-1">
         <Pressable
           onPress={() => canShift && onChange(shiftPeriod(value, -1))}
           disabled={!canShift}
           accessibilityLabel="Período anterior"
-          className={`w-10 h-10 items-center justify-center rounded-xl bg-white border border-slate-200 ${canShift ? '' : 'opacity-30'}`}>
-          <ChevronLeft size={20} color="#1c1917" />
+          className={`w-9 h-9 items-center justify-center rounded-xl ${canShift ? 'active:bg-stone-100' : 'opacity-30'}`}>
+          <ChevronLeft size={18} color="#57534e" />
         </Pressable>
-        <View className="items-center flex-1 px-2">
-          <Text className="text-base font-bold text-stone-900" numberOfLines={1}>
-            {periodLabel(value)}
+
+        <Pressable
+          onPress={() => setPresetOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Cambiar período"
+          className="flex-1 items-center px-2 py-1">
+          <View className="flex-row items-center gap-1">
+            <Text className="text-sm font-bold text-stone-900" numberOfLines={1}>
+              {periodLabel(value)}
+            </Text>
+            <ChevronDown size={14} color="#78716c" />
+          </View>
+          <Text className="text-[10px] font-medium text-stone-400">
+            {isCurrentPeriod(value) ? 'Período actual' : PERIOD_NAMES[value.preset]}
           </Text>
-          {isCurrentPeriod(value) ? <Badge label="Actual" tone="amber" /> : null}
-        </View>
+        </Pressable>
+
         <Pressable
           onPress={() => canShift && onChange(shiftPeriod(value, 1))}
           disabled={!canShift}
           accessibilityLabel="Período siguiente"
-          className={`w-10 h-10 items-center justify-center rounded-xl bg-white border border-slate-200 ${canShift ? '' : 'opacity-30'}`}>
-          <ChevronRight size={20} color="#1c1917" />
+          className={`w-9 h-9 items-center justify-center rounded-xl ${canShift ? 'active:bg-stone-100' : 'opacity-30'}`}>
+          <ChevronRight size={18} color="#57534e" />
         </Pressable>
       </View>
+
+      <Modal visible={presetOpen} transparent animationType="fade" onRequestClose={() => setPresetOpen(false)}>
+        <View className="flex-1 justify-end bg-black/40">
+          <Pressable className="flex-1" onPress={() => setPresetOpen(false)} />
+          <View className="rounded-t-3xl bg-white px-5 pt-5 pb-8 gap-2">
+            <Text className="text-base font-bold text-stone-900">Período</Text>
+            <Text className="text-xs text-stone-400 mb-1">Selecciona el rango de fechas</Text>
+            {PERIOD_OPTIONS.map((option) => {
+              const selected = value.preset === option.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  onPress={() => selectPreset(option.value)}
+                  className={`flex-row items-center justify-between px-4 py-3 rounded-xl border ${
+                    selected ? 'bg-amber-50 border-amber-200' : 'bg-stone-50 border-stone-100'
+                  }`}>
+                  <Text className={`text-sm font-semibold ${selected ? 'text-amber-800' : 'text-stone-700'}`}>
+                    {option.label}
+                  </Text>
+                  {selected ? <Check size={16} color="#b45309" /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={customVisible} transparent animationType="fade" onRequestClose={closeCustom}>
         <View className="flex-1 justify-end bg-black/40">
